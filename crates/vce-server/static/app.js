@@ -2,11 +2,8 @@ const I18N = {
   vi: {
     nav_exams: "Danh sách đề",
     nav_history: "Lịch sử & Phiên lưu",
-    nav_options: "Tùy chọn",
     exam_list_title: "Danh sách đề thi",
-    exam_list_desc: "Tải lên gói đề .vcex/.json hoặc quét thư mục trên máy chủ.",
-    btn_upload: "+ Thêm đề (.vcex / .json)",
-    btn_rescan: "Quét lại thư mục",
+    exam_list_desc: "Chọn một bộ đề bên dưới để bắt đầu luyện thi hoặc làm bài kiểm tra.",
     col_title: "Tiêu đề",
     col_number: "Mã đề",
     col_type: "Loại",
@@ -20,11 +17,8 @@ const I18N = {
   en: {
     nav_exams: "Exam List",
     nav_history: "History & Sessions",
-    nav_options: "Options",
     exam_list_title: "Available Exams",
-    exam_list_desc: "Upload .vcex/.json packages or scan the server library.",
-    btn_upload: "+ Add Exam (.vcex / .json)",
-    btn_rescan: "Rescan Folder",
+    exam_list_desc: "Select an exam below to begin your certification practice.",
     col_title: "Title",
     col_number: "Exam #",
     col_type: "Type",
@@ -35,19 +29,18 @@ const I18N = {
     col_actions: "Actions",
     btn_mark: "Mark (Alt+M)",
   },
-  de: { nav_exams: "Prüfungsliste", nav_history: "Verlauf & Sitzungen", nav_options: "Optionen", exam_list_title: "Prüfungen", btn_upload: "+ Prüfung hinzufügen", btn_rescan: "Ordner scannen" },
-  fr: { nav_exams: "Liste d'examens", nav_history: "Historique & Sessions", nav_options: "Options", exam_list_title: "Examens", btn_upload: "+ Ajouter examen", btn_rescan: "Analyser dossier" },
-  ru: { nav_exams: "Список экзаменов", nav_history: "История и сессии", nav_options: "Настройки", exam_list_title: "Экзамены", btn_upload: "+ Добавить экзамен", btn_rescan: "Сканировать" },
+  de: { nav_exams: "Prüfungsliste", nav_history: "Verlauf & Sitzungen", exam_list_title: "Prüfungen" },
+  fr: { nav_exams: "Liste d'examens", nav_history: "Historique & Sessions", exam_list_title: "Examens" },
+  ru: { nav_exams: "Список экзаменов", nav_history: "История и сессии", exam_list_title: "Экзамены" },
 };
 
 const state = {
   exams: [],
   options: null,
   adminToken: sessionStorage.getItem("vce_admin_token") || "",
-  adminProtected: false,
-  adminAuthorized: true,
+  adminAuthorized: false,
   pendingStartExamId: null,
-  exam: null, // { exam_id, exam_title, exam_number, exam_hash, passing_score, time_limit_sec, timer_on, training_mode, candidate_name, sections, case_studies, questions, answers, markedIds, currentIndex, elapsedSec, savedSessionId, paused }
+  exam: null,
   timerHandle: null,
   lastReport: null,
 };
@@ -90,7 +83,7 @@ async function api(path, opts = {}) {
 }
 
 function showView(viewId) {
-  for (const id of ["view-manager", "view-exam", "view-report", "view-history", "view-options"]) {
+  for (const id of ["view-manager", "view-exam", "view-report", "view-history"]) {
     $(id).classList.toggle("hidden", id !== viewId);
   }
   $("main-nav").classList.toggle("hidden", viewId === "view-exam");
@@ -111,10 +104,12 @@ function applyAppearance() {
 }
 
 async function refreshAdminStatus() {
-  const st = await api("/api/admin/status");
-  state.adminProtected = st.protected;
-  state.adminAuthorized = st.authorized;
-  $("btn-admin-lock").textContent = !st.protected ? "🔓 Admin" : st.authorized ? "🔓 Admin (Unlocked)" : "🔒 Unlock Admin";
+  try {
+    const st = await api("/api/admin/status");
+    state.adminAuthorized = st.authorized;
+  } catch {
+    state.adminAuthorized = false;
+  }
 }
 
 async function loadInitial() {
@@ -141,12 +136,19 @@ async function checkSavedBanner() {
   } catch {}
 }
 
+function fileNameOnly(path) {
+  const s = String(path ?? "");
+  return s.split(/[\\/]/).pop() || s;
+}
+
 async function loadExams() {
   state.exams = await api("/api/exams");
-  const hideFile = state.options?.hide_filename_column && !state.adminAuthorized;
-  $("th-filename").classList.toggle("hidden", hideFile);
   const tbody = $("exam-tbody");
   tbody.innerHTML = "";
+  if (state.exams.length === 0) {
+    tbody.innerHTML = `<tr><td colspan="7" class="muted" style="text-align:center;padding:24px">Chưa có đề thi nào được bật.</td></tr>`;
+    return;
+  }
   for (const ex of state.exams) {
     const tr = document.createElement("tr");
     tr.innerHTML = `
@@ -156,12 +158,9 @@ async function loadExams() {
       <td>${ex.questions_count}</td>
       <td>${ex.time_limit_minutes}m</td>
       <td>${ex.passing_score}</td>
-      <td class="${hideFile ? "hidden" : ""}"><code>${esc(ex.file_path)}</code></td>
       <td class="toolbar">
         <button class="btn btn-primary btn-sm" data-act="start" data-id="${ex.id}">Start</button>
         <button class="btn btn-secondary btn-sm" data-act="props" data-id="${ex.id}">Props</button>
-        <button class="btn btn-secondary btn-sm" data-act="rename" data-id="${ex.id}">Rename</button>
-        <button class="btn btn-danger btn-sm" data-act="del" data-id="${ex.id}">Del</button>
       </td>`;
     tbody.appendChild(tr);
   }
@@ -973,66 +972,27 @@ async function loadHistoryView(tab = "history") {
   }
 }
 
-function populateOptionsForm() {
-  const o = state.options;
-  $("opt-rand-q").checked = o.randomize_questions;
-  $("opt-rand-c").checked = o.randomize_choices;
-  $("opt-prev-rev").checked = o.enable_previous_and_review;
-  $("opt-show-ans").checked = o.enable_show_answer;
-  $("opt-pause").checked = o.enable_pause;
-  $("opt-view-ans").checked = o.enable_view_answers;
-  $("opt-calc").checked = o.enable_calculator;
-  $("opt-scheme").value = o.color_scheme;
-  $("opt-font").value = o.font_size_px;
-  $("opt-hide-file").checked = o.hide_filename_column;
-  $("opt-hide-num").checked = o.hide_real_exam_and_question_number;
-  $("opt-dis-del-hist").checked = o.disable_delete_history;
-  $("opt-dis-edit-list").checked = o.disable_edit_exam_list;
-  $("opt-dis-mode").checked = o.disable_select_exam_mode;
-  $("opt-dis-timer").checked = o.disable_timer_override;
-  $("opt-dis-props").checked = o.disable_view_properties;
-  $("opt-dis-print").checked = o.disable_print_report;
-  $("opt-scan-startup").checked = o.scan_folder_on_startup;
-  $("opt-reset-cand").checked = o.reset_candidate_name_each_exam;
-  $("opt-def-cand").value = o.default_candidate_name;
-  $("opt-use-pw").checked = o.use_admin_password;
-  $("opt-pw-start").checked = o.require_password_start_exam;
-  $("opt-pw-hist").checked = o.require_password_view_history;
-}
-
 // Event Wiring
+$("brand-home").addEventListener("click", (e) => {
+  e.preventDefault();
+  if (state.exam) {
+    if (!confirm("Leave current exam? Unsaved progress will be lost.")) return;
+    clearInterval(state.timerHandle);
+    state.exam = null;
+  }
+  showView("view-manager");
+  loadExams();
+  checkSavedBanner();
+});
 $("btn-nav-manager").addEventListener("click", () => { showView("view-manager"); loadExams(); });
 $("btn-nav-history").addEventListener("click", () => loadHistoryView("history"));
 $("btn-open-saved").addEventListener("click", () => loadHistoryView("sessions"));
-$("btn-nav-options").addEventListener("click", () => { populateOptionsForm(); showView("view-options"); });
 $("htab-history").addEventListener("click", () => loadHistoryView("history"));
 $("htab-sessions").addEventListener("click", () => loadHistoryView("sessions"));
 
-$("quick-lang").addEventListener("change", async (e) => {
+$("quick-lang").addEventListener("change", (e) => {
   state.options.language = e.target.value;
   applyAppearance();
-  try {
-    await api("/api/settings", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ options: state.options, new_admin_password: null }) });
-  } catch {}
-});
-
-$("file-upload").addEventListener("change", async (e) => {
-  const file = e.target.files[0];
-  if (!file) return;
-  const fd = new FormData();
-  fd.append("file", file);
-  try {
-    await api("/api/exams/upload", { method: "POST", body: fd });
-    toast("Exam package uploaded!");
-    await loadExams();
-  } catch (err) { toast(err.message); }
-  e.target.value = "";
-});
-
-$("btn-rescan").addEventListener("click", async () => {
-  const res = await api("/api/exams/scan", { method: "POST" });
-  toast(`Scanned ${res.scanned} exam(s).`);
-  await loadExams();
 });
 
 $("exam-tbody").addEventListener("click", async (e) => {
@@ -1049,21 +1009,7 @@ $("exam-tbody").addEventListener("click", async (e) => {
       <p><strong>Exam #:</strong> ${esc(d.record.exam_number)} | <strong>Type:</strong> ${esc(d.record.exam_type)}</p>
       <p><strong>Questions:</strong> ${d.record.questions_count} | <strong>Sections:</strong> ${d.record.sections_count} | <strong>Case Studies:</strong> ${d.case_studies_count}</p>
       <p><strong>Passing Score:</strong> ${d.record.passing_score} | <strong>Time Limit:</strong> ${d.record.time_limit_minutes} min</p>
-      <p><strong>File:</strong> <code>${esc(d.record.file_path)}</code></p>
       <p class="muted">${esc(d.description)}</p>`);
-  }
-  if (act === "rename") {
-    const cur = state.exams.find((x) => x.id === id)?.title || "";
-    const title = prompt("New exam title:", cur);
-    if (title && title.trim()) {
-      try { await api(`/api/exams/${id}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ title }) }); await loadExams(); }
-      catch (err) { toast(err.message); }
-    }
-  }
-  if (act === "del") {
-    if (!confirm("Remove this exam from list?")) return;
-    try { await api(`/api/exams/${id}`, { method: "DELETE" }); await loadExams(); }
-    catch (err) { toast(err.message); }
   }
 });
 
@@ -1148,16 +1094,6 @@ $("btn-report-review").addEventListener("click", () => {
 $("btn-exp-csv").addEventListener("click", () => (window.location.href = "/api/history/export?format=csv"));
 $("btn-exp-xml").addEventListener("click", () => (window.location.href = "/api/history/export?format=xml"));
 $("btn-exp-json").addEventListener("click", () => (window.location.href = "/api/history/export?format=json"));
-$("btn-clear-history").addEventListener("click", async () => {
-  if (!confirm("Delete all score history?")) return;
-  try { await api("/api/history", { method: "DELETE" }); loadHistoryView("history"); } catch (e) { toast(e.message); }
-});
-$("btn-clear-sessions").addEventListener("click", async () => {
-  if (!confirm("Delete all saved sessions?")) return;
-  await api("/api/sessions", { method: "DELETE" });
-  loadHistoryView("sessions");
-  checkSavedBanner();
-});
 $("history-tbody").addEventListener("click", async (e) => {
   const btn = e.target.closest("[data-hview]");
   if (!btn) return;
@@ -1196,78 +1132,6 @@ $("sessions-tbody").addEventListener("click", async (e) => {
     loadHistoryView("sessions");
     checkSavedBanner();
   }
-});
-
-// Options & Admin
-$("btn-save-options").addEventListener("click", async () => {
-  const updated = {
-    ...state.options,
-    randomize_questions: $("opt-rand-q").checked,
-    randomize_choices: $("opt-rand-c").checked,
-    enable_previous_and_review: $("opt-prev-rev").checked,
-    enable_show_answer: $("opt-show-ans").checked,
-    enable_pause: $("opt-pause").checked,
-    enable_view_answers: $("opt-view-ans").checked,
-    enable_calculator: $("opt-calc").checked,
-    color_scheme: $("opt-scheme").value,
-    font_size_px: Number($("opt-font").value) || 16,
-    hide_filename_column: $("opt-hide-file").checked,
-    hide_real_exam_and_question_number: $("opt-hide-num").checked,
-    disable_delete_history: $("opt-dis-del-hist").checked,
-    disable_edit_exam_list: $("opt-dis-edit-list").checked,
-    disable_select_exam_mode: $("opt-dis-mode").checked,
-    disable_timer_override: $("opt-dis-timer").checked,
-    disable_view_properties: $("opt-dis-props").checked,
-    disable_print_report: $("opt-dis-print").checked,
-    scan_folder_on_startup: $("opt-scan-startup").checked,
-    reset_candidate_name_each_exam: $("opt-reset-cand").checked,
-    default_candidate_name: $("opt-def-cand").value.trim() || "Candidate",
-    use_admin_password: $("opt-use-pw").checked,
-    require_password_start_exam: $("opt-pw-start").checked,
-    require_password_view_history: $("opt-pw-hist").checked,
-  };
-  try {
-    state.options = await api("/api/settings", {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ options: updated, new_admin_password: $("opt-new-pw").value || null }),
-    });
-    $("opt-new-pw").value = "";
-    applyAppearance();
-    await refreshAdminStatus();
-    toast("Settings saved!");
-  } catch (e) { toast(e.message); }
-});
-
-$("btn-export-lang").addEventListener("click", () => {
-  const blob = new Blob([JSON.stringify(I18N.en, null, 2)], { type: "application/json" });
-  const a = document.createElement("a");
-  a.href = URL.createObjectURL(blob);
-  a.download = "custom_language.json";
-  a.click();
-});
-$("import-lang-file").addEventListener("change", async (e) => {
-  const file = e.target.files[0];
-  if (!file) return;
-  try {
-    const pack = JSON.parse(await file.text());
-    state.options.custom_translations = { ...(state.options.custom_translations || {}), [state.options.language]: pack };
-    applyAppearance();
-    toast("Custom language imported! Click Save Settings to persist.");
-  } catch { toast("Invalid language JSON"); }
-});
-
-$("btn-admin-lock").addEventListener("click", async () => {
-  const pw = prompt("Enter Administrator Password:");
-  if (pw === null) return;
-  try {
-    const res = await api("/api/admin/unlock", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ password: pw }) });
-    state.adminToken = res.token;
-    sessionStorage.setItem("vce_admin_token", res.token);
-    await refreshAdminStatus();
-    await loadExams();
-    toast("Admin unlocked!");
-  } catch (e) { toast(e.message); }
 });
 
 $("btn-close-generic").addEventListener("click", () => $("modal-generic").classList.add("hidden"));

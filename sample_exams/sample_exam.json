@@ -1,0 +1,132 @@
+{
+  "schema_version": "1.0",
+  "exam_number": "CERT-JSON-101",
+  "title": "Sample JSON Exam — Cloud & Networking Fundamentals",
+  "description": "Đề thi mẫu định dạng .json thuần (không cần ảnh đính kèm), sẵn sàng upload lên /admexcam.",
+  "exam_type": "standard",
+  "passing_score": 700,
+  "time_limit_minutes": 15,
+  "created_at": "2026-11-29T00:00:00Z",
+  "modified_at": "2026-11-29T00:00:00Z",
+  "sections": [
+    {
+      "id": "sec-net",
+      "title": "1. Networking & Protocols"
+    },
+    {
+      "id": "sec-sec",
+      "title": "2. Security & Operations"
+    }
+  ],
+  "case_studies": [],
+  "questions": [
+    {
+      "id": "json-q1",
+      "section_id": "sec-net",
+      "case_study_id": null,
+      "prompt_html": "<p>Giao thức nào hoạt động ở tầng Transport (Layer 4) và đảm bảo truyền dữ liệu tin cậy theo thứ tự?</p>",
+      "instructions": "Chọn 1 đáp án đúng nhất.",
+      "explanation_html": "<p><strong>TCP</strong> cung cấp cơ chế bắt tay 3 bước, đánh số thứ tự gói tin và truyền lại khi mất gói.</p>",
+      "exhibits": [],
+      "points": 1,
+      "kind": {
+        "type": "multiple_choice",
+        "choices": [
+          { "id": "a", "text_html": "UDP" },
+          { "id": "b", "text_html": "TCP" },
+          { "id": "c", "text_html": "ICMP" },
+          { "id": "d", "text_html": "ARP" }
+        ],
+        "correct_ids": ["b"],
+        "multi_select": false,
+        "allow_shuffle": true,
+        "max_selections": 1
+      }
+    },
+    {
+      "id": "json-q2",
+      "section_id": "sec-sec",
+      "case_study_id": null,
+      "prompt_html": "<p>Chọn <strong>HAI</strong> phiên bản TLS hiện được khuyến nghị sử dụng cho dịch vụ web production.</p>",
+      "instructions": "Chọn 2 đáp án.",
+      "explanation_html": "<p>TLS 1.2 và TLS 1.3 là các chuẩn an toàn hiện hành; TLS 1.0 và 1.1 đã bị loại bỏ.</p>",
+      "exhibits": [],
+      "points": 1,
+      "kind": {
+        "type": "multiple_choice",
+        "choices": [
+          { "id": "a", "text_html": "TLS 1.0" },
+          { "id": "b", "text_html": "TLS 1.1" },
+          { "id": "c", "text_html": "TLS 1.2" },
+          { "id": "d", "text_html": "TLS 1.3" }
+        ],
+        "correct_ids": ["c", "d"],
+        "multi_select": true,
+        "allow_shuffle": false,
+        "max_selections": 2
+      }
+    },
+    {
+      "id": "json-q3",
+      "section_id": "sec-net",
+      "case_study_id": null,
+      "prompt_html": "<p>Cổng mặc định của dịch vụ SSH là bao nhiêu?</p>",
+      "instructions": "Chỉ nhập số cổng.",
+      "explanation_html": "<p>SSH sử dụng cổng TCP <strong>22</strong> theo mặc định.</p>",
+      "exhibits": [],
+      "points": 1,
+      "kind": {
+        "type": "fill_in_the_blank",
+        "accepted_answers": ["22"],
+        "case_sensitive": false
+      }
+    },
+    {
+      "id": "json-q4",
+      "section_id": "sec-sec",
+      "case_study_id": null,
+      "prompt_html": "<p>Sắp xếp đúng thứ tự 3 bước trong quy trình bắt tay TCP (3-Way Handshake).</p>",
+      "instructions": "Chuyển 3 bước hợp lệ sang Answer List theo đúng trình tự.",
+      "explanation_html": "<p>Thứ tự chuẩn của TCP 3-way handshake là: SYN → SYN-ACK → ACK.</p>",
+      "exhibits": [],
+      "points": 1,
+      "kind": {
+        "type": "build_list_and_reorder",
+        "choices": [
+          { "id": "s2", "label": "2. Server gửi SYN-ACK" },
+          { "id": "s1", "label": "1. Client gửi SYN" },
+          { "id": "s3", "label": "3. Client gửi ACK" },
+          { "id": "s4", "label": "Client gửi FIN (ngắt kết nối)" }
+        ],
+        "correct_order": ["s1", "s2", "s3"]
+      }
+    },
+    {
+      "id": "json-q5",
+      "section_id": "sec-sec",
+      "case_study_id": null,
+      "prompt_html": "<p>Phân loại các bản ghi DNS vào đúng nhóm chức năng trên cây cấu trúc.</p>",
+      "instructions": "Chọn node màu xanh dương (■) và gắn lựa chọn tương ứng.",
+      "explanation_html": "<p>Bản ghi A dùng để trỏ IPv4, còn MX dùng để định tuyến máy chủ mail.</p>",
+      "exhibits": [],
+      "points": 1,
+      "kind": {
+        "type": "create_a_tree",
+        "nodes": [
+          { "id": "root", "parent_id": null, "label": "DNS Records", "accepts_items": false, "max_items": 0 },
+          { "id": "n-ip", "parent_id": "root", "label": "Address Resolution", "accepts_items": true, "max_items": 1 },
+          { "id": "n-mail", "parent_id": "root", "label": "Mail Routing", "accepts_items": true, "max_items": 1 }
+        ],
+        "choices": [
+          { "id": "c-a", "label": "A Record (IPv4)" },
+          { "id": "c-mx", "label": "MX Record" },
+          { "id": "c-ptr", "label": "TXT SPF (không dùng ở đây)" }
+        ],
+        "correct_assignments": {
+          "n-ip": ["c-a"],
+          "n-mail": ["c-mx"]
+        }
+      }
+    }
+  ]
+}

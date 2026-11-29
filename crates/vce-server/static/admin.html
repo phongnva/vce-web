@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Certificate Practice — Admin</title>
+  <link rel="stylesheet" href="/styles.css?v=20261129" />
+</head>
+<body class="theme-classic">
+  <header class="topbar">
+    <a href="/" class="brand" title="Về trang chủ Certificate Practice">
+      <span class="brand-badge">CP</span>
+      <div>
+        <h1>Certificate Practice</h1>
+      </div>
+    </a>
+    <nav class="top-actions">
+      <a href="/" class="btn btn-secondary" style="text-decoration:none">← Trang thi (/)</a>
+      <button class="btn btn-danger hidden" id="btn-admin-logout">🔒 Đăng xuất Admin</button>
+    </nav>
+  </header>
+
+  <main class="container">
+    <!-- LOGIN CARD -->
+    <section id="admin-login-card" class="card" style="max-width:460px;margin:40px auto">
+      <h2>Quản trị viên (/admexam)</h2>
+      <p class="muted">Đăng nhập mật khẩu quản trị để thêm đề thi, bật/tắt đề thi, cấu hình hệ thống và quản lý lịch sử.</p>
+      <form id="admin-login-form" class="field">
+        <label class="field">Mật khẩu Admin
+          <input type="password" id="admin-pw-input" class="fib-input" placeholder="Nhập mật khẩu quản trị..." required autocomplete="current-password" />
+        </label>
+        <button type="submit" class="btn btn-primary">🔓 Đăng nhập Admin</button>
+      </form>
+    </section>
+
+    <!-- ADMIN CONSOLE -->
+    <section id="admin-console" class="hidden">
+      <div class="tabs-inline" style="margin-bottom:16px">
+        <button class="tab-btn active" id="atab-exams">Quản lý Đề thi</button>
+        <button class="tab-btn" id="atab-options">Cài đặt &amp; Phân quyền</button>
+        <button class="tab-btn" id="atab-history">Lịch sử &amp; Phiên thi</button>
+      </div>
+
+      <!-- TAB 1: EXAMS -->
+      <div id="apanel-exams" class="card">
+        <div class="section-header">
+          <div>
+            <h2>Quản lý Đề thi</h2>
+            <p class="muted">Tải lên gói đề .vcex / .json, quét lại thư mục, đổi tên hoặc xóa đề.</p>
+          </div>
+          <div class="toolbar">
+            <label class="btn btn-primary file-btn">
+              <span>+ Thêm đề (.vcex / .json)</span>
+              <input type="file" id="admin-file-upload" accept=".vcex,.json" hidden />
+            </label>
+            <button class="btn btn-secondary" id="admin-btn-rescan">Quét lại thư mục</button>
+            <button class="btn btn-secondary" id="admin-btn-refresh">↻ Làm mới</button>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Tiêu đề</th>
+                <th>Mã đề</th>
+                <th>Loại</th>
+                <th>Số câu</th>
+                <th>Thời gian</th>
+                <th>Điểm đạt</th>
+                <th>Tệp</th>
+                <th>Trạng thái</th>
+                <th>Thao tác</th>
+              </tr>
+            </thead>
+            <tbody id="admin-exam-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- TAB 2: OPTIONS -->
+      <div id="apanel-options" class="card hidden">
+        <div class="section-header">
+          <h2>Options &amp; Classroom Administration</h2>
+          <button class="btn btn-primary" id="btn-save-options">Save Settings</button>
+        </div>
+        <div class="options-grid">
+          <div class="opt-group">
+            <h3>General &amp; Exam Behavior</h3>
+            <label><input type="checkbox" id="opt-rand-q" /> Randomize questions</label>
+            <label><input type="checkbox" id="opt-rand-c" /> Randomize choices where enabled</label>
+            <label><input type="checkbox" id="opt-prev-rev" /> Enable Previous &amp; Review buttons</label>
+            <label><input type="checkbox" id="opt-show-ans" /> Enable Show Answer button</label>
+            <label><input type="checkbox" id="opt-pause" /> Enable Pause button</label>
+            <label><input type="checkbox" id="opt-view-ans" /> Enable View Answers after exam</label>
+            <label><input type="checkbox" id="opt-calc" /> Enable Calculator button</label>
+            <label>Color Scheme:
+              <select id="opt-scheme">
+                <option value="classic">Classic Blue</option>
+                <option value="light">Clean Light</option>
+                <option value="dark">Dark Mode</option>
+                <option value="contrast">High Contrast</option>
+              </select>
+            </label>
+            <label>Font Size (px): <input type="number" id="opt-font" min="12" max="26" value="16" /></label>
+            <div class="toolbar" style="margin-top:8px">
+              <button class="btn btn-secondary btn-sm" id="btn-export-lang">Export Language JSON</button>
+              <label class="btn btn-secondary btn-sm file-btn">Import Language JSON <input type="file" id="import-lang-file" accept=".json" hidden /></label>
+            </div>
+          </div>
+
+          <div class="opt-group">
+            <h3>Administrative &amp; Password Protection</h3>
+            <label><input type="checkbox" id="opt-hide-file" /> Do not show Filename column on home</label>
+            <label><input type="checkbox" id="opt-hide-num" /> Do not show real exam &amp; question number</label>
+            <label><input type="checkbox" id="opt-dis-del-hist" /> Disable clearing score history</label>
+            <label><input type="checkbox" id="opt-dis-edit-list" /> Disable editing exam list for guests</label>
+            <label><input type="checkbox" id="opt-dis-mode" /> Disable selecting exam mode</label>
+            <label><input type="checkbox" id="opt-dis-timer" /> Disable turning off timer / custom time</label>
+            <label><input type="checkbox" id="opt-dis-props" /> Disable viewing file properties</label>
+            <label><input type="checkbox" id="opt-dis-print" /> Disable printing score report</label>
+            <label><input type="checkbox" id="opt-scan-startup" /> Scan exams folder on startup</label>
+            <label><input type="checkbox" id="opt-reset-cand" /> Reset candidate name each exam</label>
+            <label>Default Candidate Name: <input type="text" id="opt-def-cand" /></label>
+            <hr />
+            <label><input type="checkbox" id="opt-use-pw" /> Enable Administrator Password (Argon2id)</label>
+            <label>Set / Change Admin Password: <input type="password" id="opt-new-pw" placeholder="Để trống nếu giữ nguyên" /></label>
+            <label><input type="checkbox" id="opt-pw-start" /> Require password to start exam</label>
+            <label><input type="checkbox" id="opt-pw-hist" /> Require password to view history</label>
+          </div>
+        </div>
+      </div>
+
+      <!-- TAB 3: HISTORY & SESSIONS -->
+      <div id="apanel-history" class="card hidden">
+        <div class="section-header">
+          <h2>Lịch sử &amp; Phiên thi đã lưu</h2>
+          <div class="toolbar">
+            <a class="btn btn-secondary btn-sm" href="/api/history/export?format=csv">Export CSV</a>
+            <a class="btn btn-secondary btn-sm" href="/api/history/export?format=xml">Export XML</a>
+            <a class="btn btn-secondary btn-sm" href="/api/history/export?format=json">Export JSON</a>
+            <button class="btn btn-danger btn-sm" id="admin-clear-history">Clear History</button>
+            <button class="btn btn-danger btn-sm" id="admin-clear-sessions">Clear Saved Sessions</button>
+          </div>
+        </div>
+        <h3>Score History</h3>
+        <div class="table-wrap" style="margin-bottom:20px">
+          <table class="data-table">
+            <thead><tr><th>Date/Time</th><th>Candidate</th><th>Exam</th><th>Score</th><th>Passing</th><th>Status</th><th>RTF</th></tr></thead>
+            <tbody id="admin-history-tbody"></tbody>
+          </table>
+        </div>
+        <h3>Saved Sessions</h3>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead><tr><th>Updated</th><th>Candidate</th><th>Exam</th><th>Progress</th><th>Elapsed</th><th>Actions</th></tr></thead>
+            <tbody id="admin-sessions-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <div id="modal-generic" class="modal hidden">
+    <div class="modal-card">
+      <div class="section-header" style="margin-bottom:10px">
+        <h3 id="modal-generic-title">Details</h3>
+        <button class="btn btn-secondary btn-sm" id="btn-close-generic">✕</button>
+      </div>
+      <div id="modal-generic-body"></div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+  <script type="module" src="/admin.js?v=20261129"></script>
+</body>
+</html>

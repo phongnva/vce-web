@@ -422,3 +422,23 @@ pub fn build_sample_exam() -> ExamPackage {
         ],
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_repo_sample_json_and_vcex_files() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../sample_exams");
+        let json_bytes = std::fs::read(root.join("sample_exam.json")).unwrap();
+        let (pkg_json, assets_json) = parse_exam_bytes(&json_bytes).unwrap();
+        assert_eq!(pkg_json.questions.len(), 5);
+        assert!(assets_json.is_empty());
+
+        let vcex_bytes = std::fs::read(root.join("sample_exam.vcex")).unwrap();
+        let (pkg_vcex, assets_vcex) = parse_exam_bytes(&vcex_bytes).unwrap();
+        assert_eq!(pkg_vcex.questions.len(), 5);
+        assert!(assets_vcex.contains_key("cloud-arch.svg"));
+        assert!(assets_vcex.contains_key("sap-slots.svg"));
+    }
+}

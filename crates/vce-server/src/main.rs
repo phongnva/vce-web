@@ -58,7 +58,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         admin_tokens: AdminTokenStore::default(),
     });
 
-    let (opts, _) = db::get_settings(&state.pool).await?;
+    let (mut opts, existing_hash) = db::get_settings(&state.pool).await?;
+    if existing_hash.is_none() {
+        if let Ok(pw) = std::env::var("ADMIN_PASSWORD") {
+            let trimmed = pw.trim();
+            if !trimmed.is_empty() {
+                let hashed = auth::hash_password(trimmed)
+                    .map_err(|e| format!("Failed to hash ADMIN_PASSWORD: {e}"))?;
+                opts.use_admin_password = true;
+                opts.disable_edit_exam_list = true;
+                db::update_settings(&state.pool, &opts, Some(Some(hashed))).await?;
+                tracing::info!("Initialized administrator password from ADMIN_PASSWORD");
+            }
+        }
+    }
     if opts.scan_folder_on_startup {
         let scanned = scan_exams_directory(&state).await.unwrap_or(0);
         tracing::info!("Startup scan indexed {scanned} exam package(s)");
@@ -94,6 +107,13 @@ mod tests {
 
         let db_url = format!("sqlite://{}/test.db?mode=rwc", tmp.display());
         let pool = db::init_pool(&db_url).await.unwrap();
+        let (mut opts, _) = db::get_settings(&pool).await.unwrap();
+        let hash = auth::hash_password("secret-admin").unwrap();
+        opts.use_admin_password = true;
+        db::update_settings(&pool, &opts, Some(Some(hash)))
+            .await
+            .unwrap();
+
         let state = Arc::new(AppState {
             pool,
             exams_dir,
@@ -119,12 +139,111 @@ mod tests {
             .unwrap();
         assert_eq!(res.status(), StatusCode::OK);
 
-        // 3. Root HTML served via rust-embed
+        // 3. Unauthenticated scan must be rejected (403)
         let res = app
+            .clone()
+            .oneshot(Request::post("/api/exams/scan").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::FORBIDDEN);
+
+        // 4. Unlock admin & verify authorized scan succeeds (200)
+        let unlock_res = app
+            .clone()
+            .oneshot(
+                Request::post("/api/admin/unlock")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"password":"secret-admin"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(unlock_res.status(), StatusCode::OK);
+        let body_bytes = axum::body::to_bytes(unlock_res.into_body(), 1024 * 16)
+            .await
+            .unwrap();
+        let parsed: serde_json::Value = serde_json::from_slice(&body_bytes).unwrap();
+        let token = parsed["token"].as_str().unwrap().to_string();
+
+        let scan_res = app
+            .clone()
+            .oneshot(
+                Request::post("/api/exams/scan")
+                    .header("x-admin-token", &token)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(scan_res.status(), StatusCode::OK);
+
+        // 4b. Toggle exam disabled -> hidden from public list; re-enable -> visible again
+        let disable_res = app
+            .clone()
+            .oneshot(
+                Request::patch("/api/exams/1/enabled")
+                    .header("x-admin-token", &token)
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"enabled":false}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(disable_res.status(), StatusCode::OK);
+
+        let public_list = app
+            .clone()
+            .oneshot(Request::get("/api/exams").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let pub_bytes = axum::body::to_bytes(public_list.into_body(), 1024 * 16)
+            .await
+            .unwrap();
+        let pub_exams: Vec<serde_json::Value> = serde_json::from_slice(&pub_bytes).unwrap();
+        assert!(pub_exams.is_empty());
+
+        let admin_list = app
+            .clone()
+            .oneshot(
+                Request::get("/api/exams")
+                    .header("x-admin-token", &token)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let adm_bytes = axum::body::to_bytes(admin_list.into_body(), 1024 * 16)
+            .await
+            .unwrap();
+        let adm_exams: Vec<serde_json::Value> = serde_json::from_slice(&adm_bytes).unwrap();
+        assert_eq!(adm_exams.len(), 1);
+
+        let reenable_res = app
+            .clone()
+            .oneshot(
+                Request::patch("/api/exams/1/enabled")
+                    .header("x-admin-token", &token)
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"enabled":true}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(reenable_res.status(), StatusCode::OK);
+
+        // 5. Root HTML & /admexcam served via rust-embed
+        let res = app
+            .clone()
             .oneshot(Request::get("/").body(Body::empty()).unwrap())
             .await
             .unwrap();
         assert_eq!(res.status(), StatusCode::OK);
+
+        let admin_res = app
+            .oneshot(Request::get("/admexam").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(admin_res.status(), StatusCode::OK);
 
         let _ = tokio::fs::remove_dir_all(&tmp).await;
     }

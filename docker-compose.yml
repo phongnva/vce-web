@@ -14,4 +14,15 @@ services:
       BIND_ADDR: 0.0.0.0:8080
       DATABASE_URL: sqlite:///data/vcesimulator.db?mode=rwc
       EXAMS_DIR: /data/exams
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+    restart: unless-stopped
+
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    container_name: vce-web-tunnel
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:?Set CLOUDFLARE_TUNNEL_TOKEN in .env}
+    depends_on:
+      - vce-web
     restart: unless-stopped

@@ -1,0 +1,338 @@
+const $ = (id) => document.getElementById(id);
+
+const state = {
+  token: sessionStorage.getItem("vce_admin_token") || "",
+  options: null,
+  exams: [],
+};
+
+function esc(str) {
+  return String(str ?? "")
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+}
+
+function toast(msg) {
+  const el = $("toast");
+  el.textContent = msg;
+  el.classList.remove("hidden");
+  clearTimeout(el._t);
+  el._t = setTimeout(() => el.classList.add("hidden"), 3000);
+}
+
+async function api(path, opts = {}) {
+  const headers = new Headers(opts.headers || {});
+  if (state.token) headers.set("X-Admin-Token", state.token);
+  const res = await fetch(path, { ...opts, headers });
+  if (!res.ok) {
+    let msg = `HTTP ${res.status}`;
+    try {
+      const data = await res.json();
+      if (data.error) msg = data.error;
+    } catch {}
+    throw new Error(msg);
+  }
+  if (res.status === 204) return null;
+  const ct = res.headers.get("content-type") || "";
+  return ct.includes("application/json") ? res.json() : res.text();
+}
+
+function setAdminTab(tab) {
+  for (const t of ["exams", "options", "history"]) {
+    $(`atab-${t}`).classList.toggle("active", t === tab);
+    $(`apanel-${t}`).classList.toggle("hidden", t !== tab);
+  }
+  if (tab === "exams") loadExams();
+  if (tab === "options") loadOptions();
+  if (tab === "history") loadHistoryAndSessions();
+}
+
+async function checkAuthAndInit() {
+  try {
+    const st = await api("/api/admin/status");
+    const ok = Boolean(st.authorized);
+    $("admin-login-card").classList.toggle("hidden", ok);
+    $("admin-console").classList.toggle("hidden", !ok);
+    $("btn-admin-logout").classList.toggle("hidden", !ok);
+    if (ok) {
+      await loadOptions();
+      await loadExams();
+    }
+  } catch (e) {
+    toast(e.message);
+  }
+}
+
+function fileNameOnly(path) {
+  const s = String(path ?? "");
+  return s.split(/[\\/]/).pop() || s;
+}
+
+async function loadExams() {
+  state.exams = await api("/api/exams");
+  $("admin-exam-tbody").innerHTML = state.exams.map((ex) => `
+    <tr>
+      <td><strong>${esc(ex.title)}</strong></td>
+      <td>${esc(ex.exam_number)}</td>
+      <td>${esc(ex.exam_type)}</td>
+      <td>${ex.questions_count}</td>
+      <td>${ex.time_limit_minutes}m</td>
+      <td>${ex.passing_score}</td>
+      <td><code>${esc(fileNameOnly(ex.file_path))}</code></td>
+      <td><strong class="${ex.enabled ? "badge-pass" : "badge-fail"}">${ex.enabled ? "● Đang bật" : "○ Đang tắt"}</strong></td>
+      <td class="toolbar">
+        <button class="btn ${ex.enabled ? "btn-secondary" : "btn-primary"} btn-sm" data-act="toggle" data-enabled="${ex.enabled ? "1" : "0"}" data-id="${ex.id}">${ex.enabled ? "Tắt" : "Bật"}</button>
+        <button class="btn btn-secondary btn-sm" data-act="props" data-id="${ex.id}">Props</button>
+        <button class="btn btn-secondary btn-sm" data-act="rename" data-id="${ex.id}">Rename</button>
+        <button class="btn btn-danger btn-sm" data-act="del" data-id="${ex.id}">Del</button>
+      </td>
+    </tr>`).join("");
+}
+
+async function loadOptions() {
+  const o = await api("/api/settings");
+  state.options = o;
+  document.body.className = `theme-${o.color_scheme || "classic"}`;
+  $("opt-rand-q").checked = o.randomize_questions;
+  $("opt-rand-c").checked = o.randomize_choices;
+  $("opt-prev-rev").checked = o.enable_previous_and_review;
+  $("opt-show-ans").checked = o.enable_show_answer;
+  $("opt-pause").checked = o.enable_pause;
+  $("opt-view-ans").checked = o.enable_view_answers;
+  $("opt-calc").checked = o.enable_calculator;
+  $("opt-scheme").value = o.color_scheme;
+  $("opt-font").value = o.font_size_px;
+  $("opt-hide-file").checked = o.hide_filename_column;
+  $("opt-hide-num").checked = o.hide_real_exam_and_question_number;
+  $("opt-dis-del-hist").checked = o.disable_delete_history;
+  $("opt-dis-edit-list").checked = o.disable_edit_exam_list;
+  $("opt-dis-mode").checked = o.disable_select_exam_mode;
+  $("opt-dis-timer").checked = o.disable_timer_override;
+  $("opt-dis-props").checked = o.disable_view_properties;
+  $("opt-dis-print").checked = o.disable_print_report;
+  $("opt-scan-startup").checked = o.scan_folder_on_startup;
+  $("opt-reset-cand").checked = o.reset_candidate_name_each_exam;
+  $("opt-def-cand").value = o.default_candidate_name;
+  $("opt-use-pw").checked = o.use_admin_password;
+  $("opt-pw-start").checked = o.require_password_start_exam;
+  $("opt-pw-hist").checked = o.require_password_view_history;
+}
+
+async function loadHistoryAndSessions() {
+  const [history, sessions] = await Promise.all([api("/api/history"), api("/api/sessions")]);
+  $("admin-history-tbody").innerHTML = history.map((h) => `
+    <tr>
+      <td>${esc(h.exam_datetime.slice(0, 19).replace("T", " "))}</td>
+      <td>${esc(h.candidate_name)}</td>
+      <td>${esc(h.exam_name)}</td>
+      <td><strong>${h.candidate_score}</strong></td>
+      <td>${h.passing_score}</td>
+      <td><strong class="${h.grade_passed ? "badge-pass" : "badge-fail"}">${h.grade_passed ? "PASS" : "FAIL"}</strong></td>
+      <td><a class="btn btn-secondary btn-sm" href="/api/history/${h.id}/rtf">RTF</a></td>
+    </tr>`).join("");
+
+  $("admin-sessions-tbody").innerHTML = sessions.map((s) => `
+    <tr>
+      <td>${esc(s.updated_at.slice(0, 19).replace("T", " "))}</td>
+      <td>${esc(s.candidate_name)}</td>
+      <td>${esc(s.exam_title)}</td>
+      <td>${s.percent_complete}%</td>
+      <td>${s.elapsed_sec}s</td>
+      <td><button class="btn btn-danger btn-sm" data-sdel="${s.id}">Delete</button></td>
+    </tr>`).join("");
+}
+
+// Event bindings
+$("admin-login-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const pw = $("admin-pw-input").value;
+  try {
+    const res = await api("/api/admin/unlock", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ password: pw }),
+    });
+    state.token = res.token;
+    sessionStorage.setItem("vce_admin_token", res.token);
+    $("admin-pw-input").value = "";
+    toast("Đăng nhập Admin thành công!");
+    await checkAuthAndInit();
+  } catch (err) {
+    toast(err.message);
+  }
+});
+
+$("btn-admin-logout").addEventListener("click", async () => {
+  try { await api("/api/admin/lock", { method: "POST" }); } catch {}
+  state.token = "";
+  sessionStorage.removeItem("vce_admin_token");
+  toast("Đã đăng xuất Admin.");
+  await checkAuthAndInit();
+});
+
+$("atab-exams").addEventListener("click", () => setAdminTab("exams"));
+$("atab-options").addEventListener("click", () => setAdminTab("options"));
+$("atab-history").addEventListener("click", () => setAdminTab("history"));
+
+$("admin-file-upload").addEventListener("change", async (e) => {
+  const file = e.target.files[0];
+  if (!file) return;
+  const fd = new FormData();
+  fd.append("file", file);
+  try {
+    await api("/api/exams/upload", { method: "POST", body: fd });
+    toast("Đã thêm đề thi thành công!");
+    await loadExams();
+  } catch (err) {
+    toast(err.message);
+  }
+  e.target.value = "";
+});
+
+$("admin-btn-rescan").addEventListener("click", async () => {
+  try {
+    const res = await api("/api/exams/scan", { method: "POST" });
+    toast(`Đã quét ${res.scanned} đề thi.`);
+    await loadExams();
+  } catch (err) {
+    toast(err.message);
+  }
+});
+
+$("admin-btn-refresh").addEventListener("click", async () => {
+  await loadExams();
+  toast("Đã làm mới danh sách đề.");
+});
+
+$("admin-exam-tbody").addEventListener("click", async (e) => {
+  const btn = e.target.closest("button");
+  if (!btn) return;
+  const id = Number(btn.dataset.id);
+  const act = btn.dataset.act;
+  if (act === "toggle") {
+    const nextEnabled = btn.dataset.enabled !== "1";
+    try {
+      await api(`/api/exams/${id}/enabled`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ enabled: nextEnabled }),
+      });
+      toast(nextEnabled ? "Đã bật đề thi cho người dùng!" : "Đã tắt đề thi khỏi trang chủ.");
+      await loadExams();
+    } catch (err) { toast(err.message); }
+  } else if (act === "props") {
+    const d = await api(`/api/exams/${id}/details`);
+    $("modal-generic-title").textContent = "Exam Properties";
+    $("modal-generic-body").innerHTML = `
+      <p><strong>Title:</strong> ${esc(d.record.title)}</p>
+      <p><strong>Exam #:</strong> ${esc(d.record.exam_number)} | <strong>Type:</strong> ${esc(d.record.exam_type)}</p>
+      <p><strong>Questions:</strong> ${d.record.questions_count} | <strong>Sections:</strong> ${d.record.sections_count} | <strong>Case Studies:</strong> ${d.case_studies_count}</p>
+      <p><strong>Passing Score:</strong> ${d.record.passing_score} | <strong>Time Limit:</strong> ${d.record.time_limit_minutes} min</p>
+      <p><strong>File:</strong> <code>${esc(d.record.file_path)}</code></p>`;
+    $("modal-generic").classList.remove("hidden");
+  } else if (act === "rename") {
+    const cur = state.exams.find((x) => x.id === id)?.title || "";
+    const title = prompt("Tiêu đề mới:", cur);
+    if (title && title.trim()) {
+      try {
+        await api(`/api/exams/${id}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ title }) });
+        await loadExams();
+      } catch (err) { toast(err.message); }
+    }
+  } else if (act === "del") {
+    if (!confirm("Xóa đề thi này khỏi danh sách?")) return;
+    try {
+      await api(`/api/exams/${id}`, { method: "DELETE" });
+      await loadExams();
+    } catch (err) { toast(err.message); }
+  }
+});
+
+$("btn-save-options").addEventListener("click", async () => {
+  const updated = {
+    ...state.options,
+    randomize_questions: $("opt-rand-q").checked,
+    randomize_choices: $("opt-rand-c").checked,
+    enable_previous_and_review: $("opt-prev-rev").checked,
+    enable_show_answer: $("opt-show-ans").checked,
+    enable_pause: $("opt-pause").checked,
+    enable_view_answers: $("opt-view-ans").checked,
+    enable_calculator: $("opt-calc").checked,
+    color_scheme: $("opt-scheme").value,
+    font_size_px: Number($("opt-font").value) || 16,
+    hide_filename_column: $("opt-hide-file").checked,
+    hide_real_exam_and_question_number: $("opt-hide-num").checked,
+    disable_delete_history: $("opt-dis-del-hist").checked,
+    disable_edit_exam_list: $("opt-dis-edit-list").checked,
+    disable_select_exam_mode: $("opt-dis-mode").checked,
+    disable_timer_override: $("opt-dis-timer").checked,
+    disable_view_properties: $("opt-dis-props").checked,
+    disable_print_report: $("opt-dis-print").checked,
+    scan_folder_on_startup: $("opt-scan-startup").checked,
+    reset_candidate_name_each_exam: $("opt-reset-cand").checked,
+    default_candidate_name: $("opt-def-cand").value.trim() || "Candidate",
+    use_admin_password: $("opt-use-pw").checked,
+    require_password_start_exam: $("opt-pw-start").checked,
+    require_password_view_history: $("opt-pw-hist").checked,
+  };
+  try {
+    state.options = await api("/api/settings", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ options: updated, new_admin_password: $("opt-new-pw").value || null }),
+    });
+    $("opt-new-pw").value = "";
+    document.body.className = `theme-${state.options.color_scheme || "classic"}`;
+    toast("Đã lưu cài đặt!");
+  } catch (err) { toast(err.message); }
+});
+
+$("btn-export-lang").addEventListener("click", async () => {
+  const sample = {
+    nav_exams: "Danh sách đề",
+    nav_history: "Lịch sử & Phiên lưu",
+    exam_list_title: "Danh sách đề thi",
+    exam_list_desc: "Chọn một bộ đề bên dưới để bắt đầu luyện thi hoặc làm bài kiểm tra.",
+  };
+  const blob = new Blob([JSON.stringify(sample, null, 2)], { type: "application/json" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = "custom_language.json";
+  a.click();
+});
+
+$("import-lang-file").addEventListener("change", async (e) => {
+  const file = e.target.files[0];
+  if (!file) return;
+  try {
+    const pack = JSON.parse(await file.text());
+    state.options.custom_translations = { ...(state.options.custom_translations || {}), [state.options.language]: pack };
+    toast("Đã nạp gói ngôn ngữ! Nhấn Save Settings để lưu.");
+  } catch { toast("Invalid language JSON"); }
+});
+
+$("admin-clear-history").addEventListener("click", async () => {
+  if (!confirm("Xóa toàn bộ lịch sử điểm?")) return;
+  try { await api("/api/history", { method: "DELETE" }); await loadHistoryAndSessions(); }
+  catch (err) { toast(err.message); }
+});
+
+$("admin-clear-sessions").addEventListener("click", async () => {
+  if (!confirm("Xóa toàn bộ phiên đang lưu?")) return;
+  try { await api("/api/sessions", { method: "DELETE" }); await loadHistoryAndSessions(); }
+  catch (err) { toast(err.message); }
+});
+
+$("admin-sessions-tbody").addEventListener("click", async (e) => {
+  const btn = e.target.closest("[data-sdel]");
+  if (!btn) return;
+  await api(`/api/sessions/${btn.dataset.sdel}`, { method: "DELETE" });
+  await loadHistoryAndSessions();
+});
+
+$("btn-close-generic").addEventListener("click", () => $("modal-generic").classList.add("hidden"));
+
+checkAuthAndInit();

@@ -19,6 +19,7 @@ pub struct ExamRecord {
     pub sections_count: i64,
     pub questions_count: i64,
     pub loaded_by_scan: i64,
+    pub enabled: bool,
     pub created_at: String,
 }
 
@@ -120,7 +121,7 @@ impl Default for AppOptions {
             hide_filename_column: false,
             hide_real_exam_and_question_number: false,
             disable_delete_history: false,
-            disable_edit_exam_list: false,
+            disable_edit_exam_list: true,
             disable_select_exam_mode: false,
             disable_timer_override: false,
             disable_view_properties: false,
@@ -128,7 +129,7 @@ impl Default for AppOptions {
             scan_folder_on_startup: true,
             reset_candidate_name_each_exam: false,
             default_candidate_name: "Candidate".into(),
-            use_admin_password: false,
+            use_admin_password: true,
             require_password_start_exam: false,
             require_password_view_history: false,
         }
@@ -161,6 +162,7 @@ async fn run_migrations(pool: &SqlitePool) -> Result<(), sqlx::Error> {
             sections_count INTEGER NOT NULL,
             questions_count INTEGER NOT NULL,
             loaded_by_scan INTEGER NOT NULL DEFAULT 0,
+            enabled INTEGER NOT NULL DEFAULT 1,
             created_at TEXT NOT NULL
         );
 
@@ -218,6 +220,17 @@ async fn run_migrations(pool: &SqlitePool) -> Result<(), sqlx::Error> {
     .execute(pool)
     .await?;
 
+    // Ensure `enabled` column exists on pre-existing databases.
+    let cols: Vec<(i64, String, String, i64, Option<String>, i64)> =
+        sqlx::query_as("PRAGMA table_info(exams)")
+            .fetch_all(pool)
+            .await?;
+    if !cols.iter().any(|c| c.1 == "enabled") {
+        sqlx::query("ALTER TABLE exams ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1")
+            .execute(pool)
+            .await?;
+    }
+
     let existing: Option<(i64,)> = sqlx::query_as("SELECT id FROM app_settings WHERE id = 1")
         .fetch_optional(pool)
         .await?;
@@ -252,8 +265,8 @@ pub async fn upsert_exam(
         INSERT INTO exams (
             title, exam_number, file_path, exam_hash, exam_type,
             passing_score, time_limit_minutes, sections_count, questions_count,
-            loaded_by_scan, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            loaded_by_scan, enabled, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
         ON CONFLICT(file_path) DO UPDATE SET
             title = excluded.title,
             exam_number = excluded.exam_number,
@@ -305,6 +318,19 @@ pub async fn update_exam_title(
 ) -> Result<Option<ExamRecord>, sqlx::Error> {
     sqlx::query("UPDATE exams SET title = ? WHERE id = ?")
         .bind(title)
+        .bind(id)
+        .execute(pool)
+        .await?;
+    get_exam(pool, id).await
+}
+
+pub async fn set_exam_enabled(
+    pool: &SqlitePool,
+    id: i64,
+    enabled: bool,
+) -> Result<Option<ExamRecord>, sqlx::Error> {
+    sqlx::query("UPDATE exams SET enabled = ? WHERE id = ?")
+        .bind(if enabled { 1_i64 } else { 0_i64 })
         .bind(id)
         .execute(pool)
         .await?;

@@ -64,7 +64,15 @@ body {
   box-shadow: 0 1px 3px rgba(0,0,0,0.06);
 }
 
-.brand { display: flex; align-items: center; gap: 12px; }
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  text-decoration: none;
+  color: inherit;
+  cursor: pointer;
+}
+.brand:hover { opacity: 0.85; }
 .brand h1 { margin: 0; font-size: 1.15rem; }
 .brand small { color: var(--muted); }
 .brand-badge {

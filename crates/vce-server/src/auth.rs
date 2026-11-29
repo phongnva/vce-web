@@ -26,6 +26,10 @@ impl AdminTokenStore {
         };
         self.tokens.read().await.contains(t)
     }
+
+    pub async fn revoke(&self, token: &str) {
+        self.tokens.write().await.remove(token);
+    }
 }
 
 /// Hashes an admin password with Argon2id.

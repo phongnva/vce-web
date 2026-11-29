@@ -46,12 +46,16 @@ fn err_resp(status: StatusCode, msg: impl Into<String>) -> (StatusCode, Json<Api
     (status, Json(ApiErrorBody { error: msg.into() }))
 }
 
+async fn is_admin_token_valid(state: &AppState, headers: &HeaderMap) -> bool {
+    let token = extract_admin_token(headers);
+    state.admin_tokens.is_valid(token.as_deref()).await
+}
+
 async fn is_admin_authorized(state: &AppState, headers: &HeaderMap, opts: &AppOptions) -> bool {
     if !opts.use_admin_password {
         return true;
     }
-    let token = extract_admin_token(headers);
-    state.admin_tokens.is_valid(token.as_deref()).await
+    is_admin_token_valid(state, headers).await
 }
 
 async fn load_exam_package_from_record(
@@ -197,6 +201,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/exams/upload", post(upload_exam))
         .route("/api/exams/scan", post(rescan_exams))
         .route("/api/exams/{id}", patch(rename_exam).delete(remove_exam))
+        .route("/api/exams/{id}/enabled", patch(toggle_exam_enabled))
         .route("/api/exams/{id}/details", get(get_exam_details))
         .route("/api/exams/{id}/assets/{*asset_path}", get(get_exam_asset))
         .route("/api/sessions/start", post(start_exam_session))
@@ -211,7 +216,10 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/history/{id}/rtf", get(export_history_rtf))
         .route("/api/settings", get(get_app_settings).put(update_app_settings))
         .route("/api/admin/unlock", post(unlock_admin))
+        .route("/api/admin/lock", post(lock_admin))
         .route("/api/admin/status", get(admin_status))
+        .route("/admexam", get(serve_admin))
+        .route("/admexam/", get(serve_admin))
         .route("/", get(serve_index))
         .route("/{*path}", get(serve_static))
         .with_state(state)
@@ -225,11 +233,14 @@ async fn get_exams(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Ap
     let (opts, _) = db::get_settings(&state.pool)
         .await
         .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    let admin = is_admin_authorized(&state, &headers, &opts).await;
+    let is_admin = is_admin_token_valid(&state, &headers).await;
     let mut exams = db::list_exams(&state.pool)
         .await
         .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    if opts.hide_filename_column && !admin {
+    if !is_admin {
+        exams.retain(|e| e.enabled);
+    }
+    if opts.hide_filename_column && !is_admin {
         for e in &mut exams {
             e.file_path = "[hidden]".into();
         }
@@ -242,11 +253,8 @@ async fn upload_exam(
     headers: HeaderMap,
     mut multipart: Multipart,
 ) -> ApiResult<Json<ExamRecord>> {
-    let (opts, _) = db::get_settings(&state.pool)
-        .await
-        .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    if opts.disable_edit_exam_list && !is_admin_authorized(&state, &headers, &opts).await {
-        return Err(err_resp(StatusCode::FORBIDDEN, "Editing exam list is restricted by administrator"));
+    if !is_admin_token_valid(&state, &headers).await {
+        return Err(err_resp(StatusCode::FORBIDDEN, "Only administrator can add exams"));
     }
 
     while let Some(field) = multipart
@@ -281,7 +289,13 @@ async fn upload_exam(
     Err(err_resp(StatusCode::BAD_REQUEST, "No file uploaded"))
 }
 
-async fn rescan_exams(State(state): State<Arc<AppState>>) -> ApiResult<Json<serde_json::Value>> {
+async fn rescan_exams(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> ApiResult<Json<serde_json::Value>> {
+    if !is_admin_token_valid(&state, &headers).await {
+        return Err(err_resp(StatusCode::FORBIDDEN, "Only administrator can rescan exams"));
+    }
     let count = scan_exams_directory(&state)
         .await
         .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e))?;
@@ -299,11 +313,8 @@ async fn rename_exam(
     Path(id): Path<i64>,
     Json(body): Json<RenameBody>,
 ) -> ApiResult<Json<ExamRecord>> {
-    let (opts, _) = db::get_settings(&state.pool)
-        .await
-        .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    if opts.disable_edit_exam_list && !is_admin_authorized(&state, &headers, &opts).await {
-        return Err(err_resp(StatusCode::FORBIDDEN, "Restricted by administrator"));
+    if !is_admin_token_valid(&state, &headers).await {
+        return Err(err_resp(StatusCode::FORBIDDEN, "Only administrator can rename exams"));
     }
     let rec = db::update_exam_title(&state.pool, id, body.title.trim())
         .await
@@ -317,16 +328,34 @@ async fn remove_exam(
     headers: HeaderMap,
     Path(id): Path<i64>,
 ) -> ApiResult<StatusCode> {
-    let (opts, _) = db::get_settings(&state.pool)
-        .await
-        .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    if opts.disable_edit_exam_list && !is_admin_authorized(&state, &headers, &opts).await {
-        return Err(err_resp(StatusCode::FORBIDDEN, "Restricted by administrator"));
+    if !is_admin_token_valid(&state, &headers).await {
+        return Err(err_resp(StatusCode::FORBIDDEN, "Only administrator can remove exams"));
     }
     db::delete_exam(&state.pool, id)
         .await
         .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+struct ToggleEnabledBody {
+    enabled: bool,
+}
+
+async fn toggle_exam_enabled(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(id): Path<i64>,
+    Json(body): Json<ToggleEnabledBody>,
+) -> ApiResult<Json<ExamRecord>> {
+    if !is_admin_token_valid(&state, &headers).await {
+        return Err(err_resp(StatusCode::FORBIDDEN, "Only administrator can enable or disable exams"));
+    }
+    let rec = db::set_exam_enabled(&state.pool, id, body.enabled)
+        .await
+        .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "Exam not found"))?;
+    Ok(Json(rec))
 }
 
 #[derive(Serialize)]
@@ -347,13 +376,16 @@ async fn get_exam_details(
     let (opts, _) = db::get_settings(&state.pool)
         .await
         .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    let admin = is_admin_authorized(&state, &headers, &opts).await;
+    let is_admin = is_admin_token_valid(&state, &headers).await;
     let mut rec = db::get_exam(&state.pool, id)
         .await
         .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
         .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "Exam not found"))?;
+    if !rec.enabled && !is_admin {
+        return Err(err_resp(StatusCode::FORBIDDEN, "This exam is currently disabled by administrator"));
+    }
     let (pkg, _) = load_exam_package_from_record(&rec).await?;
-    if opts.hide_filename_column && !admin {
+    if opts.hide_filename_column && !is_admin {
         rec.file_path = "[hidden]".into();
     }
     Ok(Json(ExamDetailsResponse {
@@ -432,6 +464,9 @@ async fn start_exam_session(
         .await
         .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
         .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "Exam not found"))?;
+    if !rec.enabled && !is_admin_token_valid(&state, &headers).await {
+        return Err(err_resp(StatusCode::FORBIDDEN, "This exam is currently disabled by administrator"));
+    }
     let (pkg, _) = load_exam_package_from_record(&rec).await?;
 
     let mut launch = req.options;
@@ -444,6 +479,10 @@ async fn start_exam_session(
     }
     if opts.reset_candidate_name_each_exam && !admin {
         launch.candidate_name = opts.default_candidate_name.clone();
+    }
+    if !launch.training_mode {
+        launch.randomize_questions = true;
+        launch.randomize_choices = true;
     }
     if opts.randomize_questions {
         launch.randomize_questions = true;
@@ -536,6 +575,9 @@ async fn check_single_answer(
         .await
         .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
         .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "Exam not found"))?;
+    if !rec.enabled && !is_admin_token_valid(&state, &headers).await {
+        return Err(err_resp(StatusCode::FORBIDDEN, "This exam is currently disabled by administrator"));
+    }
     let (pkg, _) = load_exam_package_from_record(&rec).await?;
     let q = pkg
         .questions
@@ -853,10 +895,7 @@ async fn update_app_settings(
     headers: HeaderMap,
     Json(req): Json<UpdateSettingsRequest>,
 ) -> ApiResult<Json<AppOptions>> {
-    let (current_opts, _) = db::get_settings(&state.pool)
-        .await
-        .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    if !is_admin_authorized(&state, &headers, &current_opts).await {
+    if !is_admin_token_valid(&state, &headers).await {
         return Err(err_resp(StatusCode::FORBIDDEN, "Administrator authentication required"));
     }
 
@@ -887,22 +926,30 @@ async fn unlock_admin(
     State(state): State<Arc<AppState>>,
     Json(req): Json<UnlockRequest>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    let (opts, hash_opt) = db::get_settings(&state.pool)
+    let (_opts, hash_opt) = db::get_settings(&state.pool)
         .await
         .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    if !opts.use_admin_password {
-        let token = state.admin_tokens.issue().await;
-        return Ok(Json(serde_json::json!({ "token": token })));
-    }
     let Some(hash) = hash_opt else {
-        let token = state.admin_tokens.issue().await;
-        return Ok(Json(serde_json::json!({ "token": token })));
+        return Err(err_resp(
+            StatusCode::FORBIDDEN,
+            "Administrator password is not configured (set ADMIN_PASSWORD env var)",
+        ));
     };
     if !verify_password(&req.password, &hash) {
         return Err(err_resp(StatusCode::UNAUTHORIZED, "Invalid administrator password"));
     }
     let token = state.admin_tokens.issue().await;
     Ok(Json(serde_json::json!({ "token": token })))
+}
+
+async fn lock_admin(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> StatusCode {
+    if let Some(tok) = extract_admin_token(&headers) {
+        state.admin_tokens.revoke(&tok).await;
+    }
+    StatusCode::NO_CONTENT
 }
 
 async fn admin_status(
@@ -912,7 +959,7 @@ async fn admin_status(
     let (opts, _) = db::get_settings(&state.pool)
         .await
         .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    let authorized = is_admin_authorized(&state, &headers, &opts).await;
+    let authorized = is_admin_token_valid(&state, &headers).await;
     Ok(Json(serde_json::json!({
         "protected": opts.use_admin_password,
         "authorized": authorized
@@ -921,6 +968,10 @@ async fn admin_status(
 
 async fn serve_index() -> impl IntoResponse {
     serve_asset_file("index.html")
+}
+
+async fn serve_admin() -> impl IntoResponse {
+    serve_asset_file("admin.html")
 }
 
 async fn serve_static(Path(path): Path<String>) -> impl IntoResponse {
@@ -939,6 +990,7 @@ fn serve_asset_file(path: &str) -> Response {
             Response::builder()
                 .status(StatusCode::OK)
                 .header(header::CONTENT_TYPE, mime.as_ref())
+                .header(header::CACHE_CONTROL, "no-store, must-revalidate")
                 .body(Body::from(file.data.into_owned()))
                 .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
         }
