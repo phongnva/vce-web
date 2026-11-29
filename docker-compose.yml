@@ -1,0 +1,17 @@
+services:
+  vce-web:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: vce-web:latest
+    container_name: vce-web
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./data:/data
+    environment:
+      RUST_LOG: info
+      BIND_ADDR: 0.0.0.0:8080
+      DATABASE_URL: sqlite:///data/vcesimulator.db?mode=rwc
+      EXAMS_DIR: /data/exams
+    restart: unless-stopped

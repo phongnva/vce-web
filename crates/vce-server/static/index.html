@@ -1,0 +1,313 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>VCE Web Simulator</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body class="theme-classic">
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-badge">VCE</span>
+      <div>
+        <h1>VCE Web Simulator</h1>
+        <small id="subtitle-text">Rust + Axum + SQLite Practice Engine</small>
+      </div>
+    </div>
+    <nav class="top-actions" id="main-nav">
+      <button class="btn btn-secondary" id="btn-nav-manager" data-i18n="nav_exams">Exam List</button>
+      <button class="btn btn-secondary" id="btn-nav-history" data-i18n="nav_history">History &amp; Sessions</button>
+      <button class="btn btn-secondary" id="btn-nav-options" data-i18n="nav_options">Options</button>
+      <button class="btn btn-secondary" id="btn-admin-lock">🔓 Admin</button>
+      <select id="quick-lang" class="select-compact" aria-label="Language">
+        <option value="vi">Tiếng Việt</option>
+        <option value="en">English</option>
+        <option value="de">Deutsch</option>
+        <option value="fr">Français</option>
+        <option value="ru">Русский</option>
+      </select>
+    </nav>
+  </header>
+
+  <main class="container">
+    <!-- Saved Sessions Reminder Banner -->
+    <div id="saved-banner" class="banner hidden">
+      <span id="saved-banner-text"></span>
+      <button class="btn btn-primary btn-sm" id="btn-open-saved">Saved Sessions</button>
+    </div>
+
+    <!-- VIEW 1: EXAM MANAGER -->
+    <section id="view-manager" class="card">
+      <div class="section-header">
+        <div>
+          <h2 data-i18n="exam_list_title">Available Exams</h2>
+          <p class="muted" data-i18n="exam_list_desc">Upload .vcex/.json packages or scan the server library.</p>
+        </div>
+        <div class="toolbar">
+          <label class="btn btn-primary file-btn">
+            <span data-i18n="btn_upload">+ Add Exam (.vcex / .json)</span>
+            <input type="file" id="file-upload" accept=".vcex,.json" hidden />
+          </label>
+          <button class="btn btn-secondary" id="btn-rescan" data-i18n="btn_rescan">Rescan Folder</button>
+        </div>
+      </div>
+
+      <div class="table-wrap">
+        <table class="data-table" id="exam-table">
+          <thead>
+            <tr>
+              <th data-i18n="col_title">Title</th>
+              <th data-i18n="col_number">Exam #</th>
+              <th data-i18n="col_type">Type</th>
+              <th data-i18n="col_questions">Questions</th>
+              <th data-i18n="col_time">Time</th>
+              <th data-i18n="col_pass">Passing</th>
+              <th id="th-filename" data-i18n="col_file">File</th>
+              <th data-i18n="col_actions">Actions</th>
+            </tr>
+          </thead>
+          <tbody id="exam-tbody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- VIEW 2: EXAM RUNNER -->
+    <section id="view-exam" class="card hidden">
+      <div class="exam-hud">
+        <div class="hud-left">
+          <span class="pill" id="hud-exam-title">Exam</span>
+          <span class="pill pill-accent" id="hud-progress">Question 1 / 1</span>
+          <span class="pill" id="hud-mode-badge">Exam Mode</span>
+        </div>
+        <div class="hud-right">
+          <label class="mark-toggle">
+            <input type="checkbox" id="chk-mark" />
+            <span data-i18n="btn_mark">Mark (Alt+M)</span>
+          </label>
+          <div class="font-scaler">
+            <span>A</span>
+            <input type="range" id="font-slider" min="13" max="24" value="16" />
+            <span style="font-size:1.25em">A</span>
+          </div>
+          <span class="timer-box" id="hud-timer">30:00</span>
+          <button class="btn btn-secondary btn-sm" id="btn-calc">Calc</button>
+          <button class="btn btn-secondary btn-sm" id="btn-pause">Pause</button>
+          <button class="btn btn-secondary btn-sm" id="btn-save-session">Save Session</button>
+          <button class="btn btn-danger btn-sm" id="btn-end-exam">End Exam</button>
+        </div>
+      </div>
+
+      <!-- Case Study Switcher -->
+      <div id="case-study-bar" class="case-bar hidden">
+        <button class="tab-btn active" id="tab-cs-question">Question (Alt+Q)</button>
+        <button class="tab-btn" id="tab-cs-scenario">Case Study (Alt+C)</button>
+        <button class="tab-btn" id="tab-cs-exhibits">Case Exhibits (Alt+X)</button>
+      </div>
+
+      <div id="paused-overlay" class="paused-overlay hidden">
+        <div class="paused-box">
+          <h3>⏸ Exam Paused</h3>
+          <p>Timer is paused and question content is hidden.</p>
+          <button class="btn btn-primary" id="btn-resume-pause">Resume Exam</button>
+        </div>
+      </div>
+
+      <div id="exam-body" class="exam-body">
+        <div id="cs-panel" class="cs-panel hidden"></div>
+        <div id="question-panel">
+          <div id="question-instructions" class="instructions-box hidden"></div>
+          <div id="question-prompt" class="prompt-box"></div>
+          <div id="question-interactive" class="interactive-area"></div>
+          <div id="feedback-box" class="feedback-box hidden"></div>
+        </div>
+      </div>
+
+      <div class="exam-footer">
+        <div class="footer-left">
+          <button class="btn btn-secondary" id="btn-prev">← Previous</button>
+          <button class="btn btn-secondary" id="btn-review">Review Items</button>
+          <button class="btn btn-secondary" id="btn-exhibit">Exhibits</button>
+          <button class="btn btn-secondary" id="btn-reset-q">Reset</button>
+        </div>
+        <div class="footer-right">
+          <button class="btn btn-secondary" id="btn-show-answer">Show Answer</button>
+          <button class="btn btn-secondary" id="btn-print-item">Print Item</button>
+          <button class="btn btn-primary" id="btn-next">Next →</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- VIEW 3: SCORE REPORT -->
+    <section id="view-report" class="card hidden">
+      <div class="section-header">
+        <div>
+          <h2 id="report-title">Examination Score Report</h2>
+          <p class="muted" id="report-meta"></p>
+        </div>
+        <div class="toolbar no-print">
+          <button class="btn btn-primary" id="btn-report-review">Review Answers</button>
+          <button class="btn btn-secondary" id="btn-retake-incorrect">Retake Incorrect</button>
+          <button class="btn btn-secondary" id="btn-retake-incomplete">Retake Incomplete</button>
+          <button class="btn btn-secondary" id="btn-retake-marked">Retake Marked</button>
+          <button class="btn btn-secondary" id="btn-report-rtf">Download RTF</button>
+          <button class="btn btn-secondary" id="btn-report-print">Print</button>
+          <button class="btn btn-secondary" id="btn-report-exit">Exit to Manager</button>
+        </div>
+      </div>
+
+      <div class="report-summary" id="report-summary"></div>
+      <h3>Section Performance</h3>
+      <div id="report-chart" class="chart-box"></div>
+      <div id="report-review-list" class="review-detail-list hidden"></div>
+    </section>
+
+    <!-- VIEW 4: HISTORY & SAVED SESSIONS -->
+    <section id="view-history" class="card hidden">
+      <div class="section-header">
+        <div class="tabs-inline">
+          <button class="tab-btn active" id="htab-history">Score History</button>
+          <button class="tab-btn" id="htab-sessions">Saved Sessions</button>
+        </div>
+        <div class="toolbar" id="history-actions">
+          <button class="btn btn-secondary btn-sm" id="btn-exp-csv">Export CSV</button>
+          <button class="btn btn-secondary btn-sm" id="btn-exp-xml">Export XML</button>
+          <button class="btn btn-secondary btn-sm" id="btn-exp-json">Export JSON</button>
+          <button class="btn btn-danger btn-sm" id="btn-clear-history">Clear History</button>
+        </div>
+      </div>
+
+      <div id="panel-history" class="table-wrap">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>Date/Time</th>
+              <th>Candidate</th>
+              <th>Exam</th>
+              <th>Score</th>
+              <th>Passing</th>
+              <th>Status</th>
+              <th>Actions</th>
+            </tr>
+          </thead>
+          <tbody id="history-tbody"></tbody>
+        </table>
+      </div>
+
+      <div id="panel-sessions" class="table-wrap hidden">
+        <div class="toolbar" style="margin-bottom:10px">
+          <button class="btn btn-danger btn-sm" id="btn-clear-sessions">Clear All Saved Sessions</button>
+        </div>
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>Updated</th>
+              <th>Candidate</th>
+              <th>Exam</th>
+              <th>Progress</th>
+              <th>Elapsed</th>
+              <th>Actions</th>
+            </tr>
+          </thead>
+          <tbody id="sessions-tbody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- VIEW 5: OPTIONS & ADMIN -->
+    <section id="view-options" class="card hidden">
+      <div class="section-header">
+        <h2>Options &amp; Classroom Administration</h2>
+        <button class="btn btn-primary" id="btn-save-options">Save Settings</button>
+      </div>
+      <div class="options-grid">
+        <div class="opt-group">
+          <h3>General &amp; Exam Behavior</h3>
+          <label><input type="checkbox" id="opt-rand-q" /> Randomize questions</label>
+          <label><input type="checkbox" id="opt-rand-c" /> Randomize choices where enabled</label>
+          <label><input type="checkbox" id="opt-prev-rev" /> Enable Previous &amp; Review buttons</label>
+          <label><input type="checkbox" id="opt-show-ans" /> Enable Show Answer button</label>
+          <label><input type="checkbox" id="opt-pause" /> Enable Pause button</label>
+          <label><input type="checkbox" id="opt-view-ans" /> Enable View Answers after exam</label>
+          <label><input type="checkbox" id="opt-calc" /> Enable Calculator button</label>
+          <label>Color Scheme:
+            <select id="opt-scheme">
+              <option value="classic">Classic Blue</option>
+              <option value="light">Clean Light</option>
+              <option value="dark">Dark Mode</option>
+              <option value="contrast">High Contrast</option>
+            </select>
+          </label>
+          <label>Font Size (px): <input type="number" id="opt-font" min="12" max="26" value="16" /></label>
+          <div class="toolbar" style="margin-top:8px">
+            <button class="btn btn-secondary btn-sm" id="btn-export-lang">Export Language JSON</button>
+            <label class="btn btn-secondary btn-sm file-btn">Import Language JSON <input type="file" id="import-lang-file" accept=".json" hidden /></label>
+          </div>
+        </div>
+
+        <div class="opt-group">
+          <h3>Administrative &amp; Password Protection</h3>
+          <label><input type="checkbox" id="opt-hide-file" /> Do not show Filename column</label>
+          <label><input type="checkbox" id="opt-hide-num" /> Do not show real exam &amp; question number</label>
+          <label><input type="checkbox" id="opt-dis-del-hist" /> Disable clearing score history</label>
+          <label><input type="checkbox" id="opt-dis-edit-list" /> Disable editing exam list</label>
+          <label><input type="checkbox" id="opt-dis-mode" /> Disable selecting exam mode</label>
+          <label><input type="checkbox" id="opt-dis-timer" /> Disable turning off timer / custom time</label>
+          <label><input type="checkbox" id="opt-dis-props" /> Disable viewing file properties</label>
+          <label><input type="checkbox" id="opt-dis-print" /> Disable printing score report</label>
+          <label><input type="checkbox" id="opt-scan-startup" /> Scan exams folder on startup</label>
+          <label><input type="checkbox" id="opt-reset-cand" /> Reset candidate name each exam</label>
+          <label>Default Candidate Name: <input type="text" id="opt-def-cand" /></label>
+          <hr />
+          <label><input type="checkbox" id="opt-use-pw" /> Enable Administrator Password (Argon2id)</label>
+          <label>Set / Change Admin Password: <input type="password" id="opt-new-pw" placeholder="Leave blank to keep existing" /></label>
+          <label><input type="checkbox" id="opt-pw-start" /> Require password to start exam</label>
+          <label><input type="checkbox" id="opt-pw-hist" /> Require password to view history</label>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- MODAL: START EXAM -->
+  <div id="modal-start" class="modal hidden">
+    <div class="modal-card">
+      <h3>Start Examination</h3>
+      <p id="start-exam-name" class="muted"></p>
+      <label class="field">Candidate Name:
+        <input type="text" id="start-candidate" value="Candidate" />
+      </label>
+      <div class="field">
+        <strong>Exam Mode</strong>
+        <label><input type="radio" name="exam-mode" value="all" checked /> Take selected exam (all questions)</label>
+        <label><input type="radio" name="exam-mode" value="sections" /> Take questions from selected sections</label>
+        <div id="start-sections-box" class="sub-box hidden"></div>
+        <label><input type="radio" name="exam-mode" value="count" /> Take N questions: <input type="number" id="start-count" min="1" value="5" class="num-sm" /></label>
+        <label><input type="radio" name="exam-mode" value="range" /> Take range from <input type="number" id="start-range-a" min="1" value="1" class="num-sm" /> to <input type="number" id="start-range-b" min="1" value="5" class="num-sm" /></label>
+        <label><input type="radio" name="exam-mode" value="incorrect" /> Answered incorrectly at least <input type="number" id="start-wrong" min="1" value="1" class="num-sm" /> time(s)</label>
+      </div>
+      <div class="field row-gap">
+        <label><input type="checkbox" id="start-training" /> Training Mode (instant feedback)</label>
+        <label><input type="checkbox" id="start-timer-on" checked /> Timer On — Minutes: <input type="number" id="start-minutes" min="1" value="30" class="num-sm" /></label>
+      </div>
+      <div class="modal-actions">
+        <button class="btn btn-secondary" id="btn-cancel-start">Cancel</button>
+        <button class="btn btn-primary" id="btn-confirm-start">Begin Exam</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: GENERIC (Properties / Review / Exhibit / Calculator / Admin Unlock) -->
+  <div id="modal-generic" class="modal hidden">
+    <div class="modal-card" id="modal-generic-card">
+      <div class="section-header" style="margin-bottom:10px">
+        <h3 id="modal-generic-title">Dialog</h3>
+        <button class="btn btn-secondary btn-sm" id="btn-close-generic">✕</button>
+      </div>
+      <div id="modal-generic-body"></div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+  <script type="module" src="/app.js"></script>
+</body>
+</html>
