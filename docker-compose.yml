@@ -9,12 +9,15 @@ services:
       - "8080:8080"
     volumes:
       - ./data:/data
+      - ./crates/vce-server/static:/app/static:ro
     environment:
       RUST_LOG: info
       BIND_ADDR: 0.0.0.0:8080
       DATABASE_URL: sqlite:///data/vcesimulator.db?mode=rwc
       EXAMS_DIR: /data/exams
+      STATIC_DIR: /app/static
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+      TZ: Asia/Ho_Chi_Minh
     restart: unless-stopped
 
   cloudflared:

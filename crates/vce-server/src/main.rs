@@ -231,6 +231,87 @@ mod tests {
             .unwrap();
         assert_eq!(reenable_res.status(), StatusCode::OK);
 
+        // 4c. Per-exam password: set -> require on start -> wrong=403 -> right=200 -> clear(null)=200 without pass
+        let set_pw_res = app
+            .clone()
+            .oneshot(
+                Request::patch("/api/exams/1/password")
+                    .header("x-admin-token", &token)
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"password":"exam-secret"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(set_pw_res.status(), StatusCode::OK);
+        let pw_body = axum::body::to_bytes(set_pw_res.into_body(), 1024 * 16).await.unwrap();
+        let pw_json: serde_json::Value = serde_json::from_slice(&pw_body).unwrap();
+        assert_eq!(pw_json["has_password"], true);
+
+        let start_no_pw = app
+            .clone()
+            .oneshot(
+                Request::post("/api/sessions/start")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"exam_id":1,"options":{"candidate_name":"A","mode":{"mode":"all"},"training_mode":false,"randomize_questions":false,"randomize_choices":false,"timer_on":true}}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(start_no_pw.status(), StatusCode::FORBIDDEN);
+
+        let start_bad_pw = app
+            .clone()
+            .oneshot(
+                Request::post("/api/sessions/start")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"exam_id":1,"exam_password":"wrong","options":{"candidate_name":"A","mode":{"mode":"all"},"training_mode":false,"randomize_questions":false,"randomize_choices":false,"timer_on":true}}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(start_bad_pw.status(), StatusCode::FORBIDDEN);
+
+        let start_ok_pw = app
+            .clone()
+            .oneshot(
+                Request::post("/api/sessions/start")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"exam_id":1,"exam_password":"exam-secret","options":{"candidate_name":"A","mode":{"mode":"all"},"training_mode":false,"randomize_questions":false,"randomize_choices":false,"timer_on":true}}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(start_ok_pw.status(), StatusCode::OK);
+
+        let clear_pw_res = app
+            .clone()
+            .oneshot(
+                Request::patch("/api/exams/1/password")
+                    .header("x-admin-token", &token)
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"password":null}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(clear_pw_res.status(), StatusCode::OK);
+        let clr_body = axum::body::to_bytes(clear_pw_res.into_body(), 1024 * 16).await.unwrap();
+        let clr_json: serde_json::Value = serde_json::from_slice(&clr_body).unwrap();
+        assert_eq!(clr_json["has_password"], false);
+
+        let start_after_clear = app
+            .clone()
+            .oneshot(
+                Request::post("/api/sessions/start")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"exam_id":1,"options":{"candidate_name":"A","mode":{"mode":"all"},"training_mode":false,"randomize_questions":false,"randomize_choices":false,"timer_on":true}}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(start_after_clear.status(), StatusCode::OK);
+
         // 5. Root HTML & /admexcam served via rust-embed
         let res = app
             .clone()

@@ -152,7 +152,7 @@ async function loadExams() {
   for (const ex of state.exams) {
     const tr = document.createElement("tr");
     tr.innerHTML = `
-      <td><strong>${esc(ex.title)}</strong></td>
+      <td><strong>${esc(ex.title)}</strong>${ex.has_password ? ' <span title="Đề yêu cầu mật khẩu">🔒</span>' : ""}</td>
       <td>${esc(ex.exam_number)}</td>
       <td>${esc(ex.exam_type)}</td>
       <td>${ex.questions_count}</td>
@@ -192,7 +192,11 @@ async function openStartModal(examId) {
     const disableTimer = state.options.disable_timer_override && !state.adminAuthorized;
     $("start-timer-on").disabled = disableTimer;
     $("start-minutes").disabled = disableTimer;
+    const needsPw = Boolean(rec.has_password);
+    $("start-password-wrap").classList.toggle("hidden", !needsPw);
+    $("start-exam-password").value = "";
     $("modal-start").classList.remove("hidden");
+    if (needsPw) $("start-exam-password").focus();
   } catch (e) {
     toast(e.message);
   }
@@ -214,12 +218,17 @@ async function confirmStartExam() {
     mode = { mode: "incorrect_at_least", min_wrong_count: Number($("start-wrong").value) || 1 };
   }
 
+  const needsPw = !$("start-password-wrap").classList.contains("hidden");
+  const examPassword = needsPw ? $("start-exam-password").value : null;
+  if (needsPw && !examPassword) return toast("Vui lòng nhập mật khẩu đề thi");
+
   try {
     const resp = await api("/api/sessions/start", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         exam_id: examId,
+        exam_password: examPassword || null,
         options: {
           candidate_name: $("start-candidate").value.trim() || "Candidate",
           mode,

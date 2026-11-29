@@ -6,6 +6,13 @@ use std::str::FromStr;
 use vce_core::export::HistoryExportRecord;
 use vce_core::model::{ExamPackage, Question, ScoreReport, UserAnswer};
 
+fn serialize_is_some<S: serde::Serializer>(
+    val: &Option<String>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.serialize_bool(val.is_some())
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
 pub struct ExamRecord {
     pub id: i64,
@@ -20,6 +27,8 @@ pub struct ExamRecord {
     pub questions_count: i64,
     pub loaded_by_scan: i64,
     pub enabled: bool,
+    #[serde(skip_deserializing, rename = "has_password", serialize_with = "serialize_is_some")]
+    pub exam_password_hash: Option<String>,
     pub created_at: String,
 }
 
@@ -163,6 +172,7 @@ async fn run_migrations(pool: &SqlitePool) -> Result<(), sqlx::Error> {
             questions_count INTEGER NOT NULL,
             loaded_by_scan INTEGER NOT NULL DEFAULT 0,
             enabled INTEGER NOT NULL DEFAULT 1,
+            exam_password_hash TEXT,
             created_at TEXT NOT NULL
         );
 
@@ -227,6 +237,11 @@ async fn run_migrations(pool: &SqlitePool) -> Result<(), sqlx::Error> {
             .await?;
     if !cols.iter().any(|c| c.1 == "enabled") {
         sqlx::query("ALTER TABLE exams ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1")
+            .execute(pool)
+            .await?;
+    }
+    if !cols.iter().any(|c| c.1 == "exam_password_hash") {
+        sqlx::query("ALTER TABLE exams ADD COLUMN exam_password_hash TEXT")
             .execute(pool)
             .await?;
     }
@@ -331,6 +346,19 @@ pub async fn set_exam_enabled(
 ) -> Result<Option<ExamRecord>, sqlx::Error> {
     sqlx::query("UPDATE exams SET enabled = ? WHERE id = ?")
         .bind(if enabled { 1_i64 } else { 0_i64 })
+        .bind(id)
+        .execute(pool)
+        .await?;
+    get_exam(pool, id).await
+}
+
+pub async fn set_exam_password(
+    pool: &SqlitePool,
+    id: i64,
+    password_hash: Option<&str>,
+) -> Result<Option<ExamRecord>, sqlx::Error> {
+    sqlx::query("UPDATE exams SET exam_password_hash = ? WHERE id = ?")
+        .bind(password_hash)
         .bind(id)
         .execute(pool)
         .await?;

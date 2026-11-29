@@ -202,6 +202,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/exams/scan", post(rescan_exams))
         .route("/api/exams/{id}", patch(rename_exam).delete(remove_exam))
         .route("/api/exams/{id}/enabled", patch(toggle_exam_enabled))
+        .route("/api/exams/{id}/password", patch(set_exam_password_handler))
         .route("/api/exams/{id}/details", get(get_exam_details))
         .route("/api/exams/{id}/assets/{*asset_path}", get(get_exam_asset))
         .route("/api/sessions/start", post(start_exam_session))
@@ -358,6 +359,39 @@ async fn toggle_exam_enabled(
     Ok(Json(rec))
 }
 
+#[derive(Deserialize)]
+struct SetExamPasswordBody {
+    password: Option<String>,
+}
+
+async fn set_exam_password_handler(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(id): Path<i64>,
+    Json(body): Json<SetExamPasswordBody>,
+) -> ApiResult<Json<ExamRecord>> {
+    if !is_admin_token_valid(&state, &headers).await {
+        return Err(err_resp(StatusCode::FORBIDDEN, "Only administrator can set exam password"));
+    }
+    let trimmed = body
+        .password
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let hash = match trimmed {
+        Some(pw) => Some(
+            crate::auth::hash_password(pw)
+                .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e))?,
+        ),
+        None => None,
+    };
+    let rec = db::set_exam_password(&state.pool, id, hash.as_deref())
+        .await
+        .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "Exam not found"))?;
+    Ok(Json(rec))
+}
+
 #[derive(Serialize)]
 struct ExamDetailsResponse {
     record: ExamRecord,
@@ -429,6 +463,9 @@ struct StartExamRequest {
     options: ExamLaunchOptions,
     /// Optional explicit question IDs (used for Retake Incorrect/Incomplete/Marked).
     retake_question_ids: Option<Vec<String>>,
+    /// Optional per-exam password provided by candidate when exam has a password set.
+    #[serde(default)]
+    exam_password: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -466,6 +503,15 @@ async fn start_exam_session(
         .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "Exam not found"))?;
     if !rec.enabled && !is_admin_token_valid(&state, &headers).await {
         return Err(err_resp(StatusCode::FORBIDDEN, "This exam is currently disabled by administrator"));
+    }
+    if let Some(ref hash) = rec.exam_password_hash {
+        let provided = req.exam_password.as_deref().unwrap_or("");
+        if provided.is_empty() {
+            return Err(err_resp(StatusCode::FORBIDDEN, "Password required to start this exam"));
+        }
+        if !crate::auth::verify_password(provided, hash) {
+            return Err(err_resp(StatusCode::FORBIDDEN, "Incorrect exam password"));
+        }
     }
     let (pkg, _) = load_exam_package_from_record(&rec).await?;
 
@@ -967,26 +1013,55 @@ async fn admin_status(
 }
 
 async fn serve_index() -> impl IntoResponse {
-    serve_asset_file("index.html")
+    serve_asset_file("index.html").await
 }
 
 async fn serve_admin() -> impl IntoResponse {
-    serve_asset_file("admin.html")
+    serve_asset_file("admin.html").await
 }
 
 async fn serve_static(Path(path): Path<String>) -> impl IntoResponse {
     let clean = path.trim_start_matches('/');
     if clean.is_empty() {
-        return serve_asset_file("index.html");
+        return serve_asset_file("index.html").await;
     }
-    serve_asset_file(clean)
+    serve_asset_file(clean).await
 }
 
-fn serve_asset_file(path: &str) -> Response {
-    let asset = StaticAssets::get(path).or_else(|| StaticAssets::get("index.html"));
+async fn serve_asset_file(path: &str) -> Response {
+    let clean = path.trim_start_matches('/');
+    let safe_rel = if clean.is_empty() || clean.contains("..") || clean.contains('\\') {
+        "index.html"
+    } else {
+        clean
+    };
+
+    if let Ok(dir) = std::env::var("STATIC_DIR") {
+        let base = std::path::Path::new(&dir);
+        let candidate = base.join(safe_rel);
+        let target = if candidate.is_file() {
+            Some(candidate)
+        } else {
+            let fallback = base.join("index.html");
+            fallback.is_file().then_some(fallback)
+        };
+        if let Some(fs_path) = target {
+            if let Ok(bytes) = tokio::fs::read(&fs_path).await {
+                let mime = mime_guess::from_path(&fs_path).first_or_octet_stream();
+                return Response::builder()
+                    .status(StatusCode::OK)
+                    .header(header::CONTENT_TYPE, mime.as_ref())
+                    .header(header::CACHE_CONTROL, "no-store, must-revalidate")
+                    .body(Body::from(bytes))
+                    .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
+            }
+        }
+    }
+
+    let asset = StaticAssets::get(safe_rel).or_else(|| StaticAssets::get("index.html"));
     match asset {
         Some(file) => {
-            let mime = mime_guess::from_path(path).first_or_octet_stream();
+            let mime = mime_guess::from_path(safe_rel).first_or_octet_stream();
             Response::builder()
                 .status(StatusCode::OK)
                 .header(header::CONTENT_TYPE, mime.as_ref())

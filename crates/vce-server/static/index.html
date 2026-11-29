@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Certificate Practice</title>
-  <link rel="stylesheet" href="/styles.css?v=20261129b" />
+  <link rel="stylesheet" href="/styles.css?v=20261129c" />
 </head>
 <body class="theme-classic">
   <header class="topbar">
@@ -208,6 +208,9 @@
       <label class="field">Candidate Name:
         <input type="text" id="start-candidate" value="Candidate" />
       </label>
+      <label class="field hidden" id="start-password-wrap">Mật khẩu đề thi:
+        <input type="password" id="start-exam-password" placeholder="Nhập mật khẩu để vào thi..." autocomplete="off" />
+      </label>
       <div class="field">
         <strong>Exam Mode</strong>
         <label><input type="radio" name="exam-mode" value="all" checked /> Take selected exam (all questions)</label>
@@ -240,6 +243,6 @@
   </div>
 
   <div id="toast" class="toast hidden"></div>
-  <script type="module" src="/app.js?v=20261129b"></script>
+  <script type="module" src="/app.js?v=20261129c"></script>
 </body>
 </html>

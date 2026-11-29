@@ -82,9 +82,10 @@ async function loadExams() {
       <td>${ex.time_limit_minutes}m</td>
       <td>${ex.passing_score}</td>
       <td><code>${esc(fileNameOnly(ex.file_path))}</code></td>
-      <td><strong class="${ex.enabled ? "badge-pass" : "badge-fail"}">${ex.enabled ? "● Đang bật" : "○ Đang tắt"}</strong></td>
+      <td><strong class="${ex.enabled ? "badge-pass" : "badge-fail"}">${ex.enabled ? "● Đang bật" : "○ Đang tắt"}</strong>${ex.has_password ? ' <span class="pill" style="font-size:11px;margin-left:4px" title="Đề yêu cầu mật khẩu">🔒 MK</span>' : ""}</td>
       <td class="toolbar">
         <button class="btn ${ex.enabled ? "btn-secondary" : "btn-primary"} btn-sm" data-act="toggle" data-enabled="${ex.enabled ? "1" : "0"}" data-id="${ex.id}">${ex.enabled ? "Tắt" : "Bật"}</button>
+        <button class="btn btn-secondary btn-sm" data-act="password" data-has-pw="${ex.has_password ? "1" : "0"}" data-id="${ex.id}">Mật khẩu</button>
         <button class="btn btn-secondary btn-sm" data-act="props" data-id="${ex.id}">Props</button>
         <button class="btn btn-secondary btn-sm" data-act="rename" data-id="${ex.id}">Rename</button>
         <button class="btn btn-danger btn-sm" data-act="del" data-id="${ex.id}">Del</button>
@@ -223,6 +224,43 @@ $("admin-exam-tbody").addEventListener("click", async (e) => {
       toast(nextEnabled ? "Đã bật đề thi cho người dùng!" : "Đã tắt đề thi khỏi trang chủ.");
       await loadExams();
     } catch (err) { toast(err.message); }
+  } else if (act === "password") {
+    const cur = state.exams.find((x) => x.id === id);
+    const hasPw = Boolean(cur?.has_password);
+    $("modal-generic-title").textContent = `Mật khẩu đề: ${cur?.title || ""}`;
+    $("modal-generic-body").innerHTML = `
+      <p class="muted">Đặt mật khẩu riêng cho đề thi này. Nếu để trống (Null), thí sinh có thể vào thi ngay không cần mật khẩu.</p>
+      <form id="exam-pw-form" class="field">
+        <label class="field">Mật khẩu mới
+          <input type="password" id="exam-pw-modal-input" class="fib-input" placeholder="Nhập mật khẩu (để trống = xóa mật khẩu)" autocomplete="new-password" />
+        </label>
+        <div class="modal-actions" style="margin-top:12px">
+          ${hasPw ? '<button type="button" class="btn btn-secondary" id="btn-clear-exam-pw">Xóa mật khẩu (Null)</button>' : ""}
+          <button type="submit" class="btn btn-primary">Lưu mật khẩu</button>
+        </div>
+      </form>`;
+    $("modal-generic").classList.remove("hidden");
+    $("exam-pw-modal-input").focus();
+    const submitExamPw = async (pwVal) => {
+      try {
+        await api(`/api/exams/${id}/password`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ password: pwVal && pwVal.trim() ? pwVal.trim() : null }),
+        });
+        toast(pwVal && pwVal.trim() ? "Đã đặt mật khẩu cho đề thi!" : "Đã xóa mật khẩu đề thi (Null)!");
+        $("modal-generic").classList.add("hidden");
+        await loadExams();
+      } catch (err) {
+        toast(err.message);
+      }
+    };
+    $("exam-pw-form").addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      await submitExamPw($("exam-pw-modal-input").value);
+    });
+    const clrBtn = $("btn-clear-exam-pw");
+    if (clrBtn) clrBtn.addEventListener("click", () => submitExamPw(null));
   } else if (act === "props") {
     const d = await api(`/api/exams/${id}/details`);
     $("modal-generic-title").textContent = "Exam Properties";
