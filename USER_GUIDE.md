@@ -1,31 +1,26 @@
-# Hướng Dẫn Sử Dụng VCE Web Simulator (`vce-web`)
+# Hướng Dẫn Sử Dụng Certificate Practice (`vce-web`)
 
-Tài liệu hướng dẫn sử dụng đầy đủ cho người thi, người tạo đề và quản trị viên vận hành ứng dụng **VCE Web Simulator** (phiên bản web viết bằng Rust + SQLite + Docker).
+Tài liệu hướng dẫn sử dụng đầy đủ cho thí sinh, người tạo đề và quản trị viên vận hành ứng dụng **Certificate Practice** (viết bằng Rust + Axum + SQLite + Docker).
 
 ---
 
 ## 1. Truy Cập Ứng Dụng
 
-- **URL trên mạng nội bộ:** `http://192.168.1.5:8080`
-- **Health check API:** `GET http://192.168.1.5:8080/healthz` → trả về `{"status":"ok"}`
-- Khi khởi chạy lần đầu, hệ thống tự động tạo bộ đề mẫu **`VCE Web Simulator — Full Feature Showcase (9 Question Types)`** (`VCE-RUST-101`) để bạn trải nghiệm ngay toàn bộ các dạng câu hỏi.
+- **Trang thi (Thí sinh):** `https://training.tpa-space.site/` (hoặc `http://192.168.1.5:8080/`)
+- **Trang quản trị (Admin):** `https://training.tpa-space.site/admexam` (hoặc `http://192.168.1.5:8080/admexam`)
+- **Health check API:** `GET /healthz` → trả về `{"status":"ok"}`
+- Khi bấm vào logo **Certificate Practice** ở góc trên bên trái sẽ quay về trang chủ danh sách đề thi.
 
 ---
 
-## 2. Giao Diện Quản Lý Đề Thi (Exam List)
+## 2. Giao Diện Trang Thi (`/`)
 
 Trên thanh điều hướng trên cùng gồm có:
-- **Danh sách đề (`Exam List`)**: Xem, thêm, đổi tên, xem thuộc tính hoặc bắt đầu làm bài thi.
+- **Danh sách đề (`Exam List`)**: Hiển thị các bộ đề đang được Admin **bật** (`enabled`). Đề có đặt mật khẩu riêng sẽ hiển thị biểu tượng `🔒` bên cạnh tiêu đề.
 - **Lịch sử & Phiên lưu (`History & Sessions`)**: Xem kết quả các lần thi trước và khôi phục bài thi đang làm dở.
-- **Tùy chọn (`Options`)**: Cấu hình giao diện, hành vi làm bài và chế độ quản trị lớp học.
-- **Nút Admin (`🔓 Admin` / `🔒 Unlock Admin`)**: Đăng nhập quyền quản trị khi hệ thống được bật mật khẩu Argon2id.
 - **Chọn ngôn ngữ nhanh**: Chuyển đổi tức thì giữa `Tiếng Việt`, `English`, `Deutsch`, `Français`, `Русский`.
 
-### Các thao tác với đề thi
-1. **Thêm đề thi mới**: Nhấn **`+ Thêm đề (.vcex / .json)`** và chọn tệp `.vcex` hoặc `.json` từ máy tính.
-2. **Quét lại thư mục máy chủ**: Nếu bạn chép trực tiếp tệp `.vcex` vào thư mục `./data/exams` trên server `192.168.1.5`, nhấn **`Quét lại thư mục`** để hệ thống nạp vào danh sách.
-3. **Xem thông tin đề (`Props`)**: Hiển thị mã đề, loại đề (`standard` / `case_study`), số lượng câu hỏi, số section, số Case Study, điểm đạt (`Passing Score`) và thời gian mặc định.
-4. **Đổi tên (`Rename`) / Xóa (`Del`)**: Đổi tiêu đề hiển thị hoặc gỡ đề khỏi danh sách.
+> Trang thi không hiển thị tên tệp nguồn, không hiển thị dòng `File` trong `Exam Properties`, và không chứa các nút chỉnh sửa của quản trị viên.
 
 ---
 
@@ -34,15 +29,17 @@ Trên thanh điều hướng trên cùng gồm có:
 Nhấn **`Start`** trên một đề thi để mở hộp thoại cấu hình:
 
 1. **Candidate Name**: Nhập tên thí sinh (sẽ xuất hiện trên Score Report và History).
-2. **Chọn 1 trong 5 chế độ lấy câu hỏi (Exam Mode)**:
+2. **Mật khẩu đề thi** *(chỉ hiển thị nếu Admin có đặt mật khẩu riêng cho đề đó)*: Nhập đúng mật khẩu để vào thi. Nếu Admin để trống (`Null`), ô này sẽ ẩn và thí sinh vào thi trực tiếp.
+3. **Chọn 1 trong 5 chế độ lấy câu hỏi (Exam Mode)**:
    - **Take selected exam (all questions)**: Làm toàn bộ câu hỏi (bắt buộc đối với đề `case_study`).
    - **Take questions from selected sections**: Chỉ chọn các Section muốn ôn tập.
-   - **Take N questions**: Lấy `N` câu hỏi (sẽ chọn ngẫu nhiên nếu bật *Randomize questions* trong Options).
+   - **Take N questions**: Lấy `N` câu hỏi.
    - **Take range from N to M**: Làm theo khoảng thứ tự câu từ `N` đến `M`.
    - **Answered incorrectly at least N time(s)**: Chỉ lọc những câu mà thí sinh này đã trả lời sai từ `N` lần trở lên trên bộ đề đó.
-3. **Training Mode (instant feedback)**:
-   - Khi bật, mỗi lần nhấn **Next**, hệ thống kiểm tra đáp án ngay lập tức: hiện giải thích nếu sai (và giữ bạn ở lại câu đó) hoặc báo đúng và chuyển câu tiếp theo.
-4. **Timer On & Thời gian**: Bật/tắt đồng hồ đếm ngược và tùy chỉnh số phút làm bài.
+4. **Training Mode (instant feedback)**:
+   - **Khi tắt Training Mode (Exam Mode)**: Hệ thống **tự động xáo trộn (random)** thứ tự câu hỏi và các đáp án hợp lệ.
+   - **Khi bật Training Mode**: Mỗi lần nhấn **Next**, hệ thống kiểm tra đáp án ngay lập tức, hiển thị giải thích nếu sai (và giữ bạn ở lại câu đó) hoặc báo đúng và chuyển câu tiếp theo; thứ tự xáo trộn theo cấu hình trong Options.
+5. **Timer On & Thời gian**: Bật/tắt đồng hồ đếm ngược và tùy chỉnh số phút làm bài.
 
 Nhấn **`Begin Exam`** để vào phòng thi.
 
@@ -101,24 +98,31 @@ Nhấn **`Begin Exam`** để vào phòng thi.
 
 ---
 
-## 6. Cấu Hình Hệ Thống & Chế Độ Quản Trị (Options)
+## 6. Cổng Quản Trị (`/admexam`)
 
-Vào mục **`Options`** để tùy chỉnh:
+Truy cập **`/admexam`** và đăng nhập bằng mật khẩu quản trị (`ADMIN_PASSWORD` trong `.env` hoặc mật khẩu đã đổi trong phần Cài đặt). Giao diện gồm 3 tab:
 
-- **General & Exam Behavior**:
-  - Bật mặc định xáo trộn câu hỏi (`Randomize questions`) / xáo trộn đáp án (`Randomize choices`).
-  - Bật/tắt các nút `Previous & Review`, `Show Answer`, `Pause`, `View Answers`, `Calculator`.
-  - Chọn giao diện màu (**Classic Blue**, **Clean Light**, **Dark Mode**, **High Contrast**) và cỡ chữ mặc định.
-  - **Export / Import Language JSON**: Xuất file JSON mẫu để tự dịch giao diện sang ngôn ngữ tùy chỉnh và nhập lại vào hệ thống.
-- **Administrative & Password Protection (Chế độ phòng thi / lớp học)**:
-  - Ẩn cột tên tệp nguồn (`Do not show Filename column`).
-  - Ẩn tên đề thật và số thứ tự câu gốc (`Do not show real exam & question number`).
-  - Khóa xóa lịch sử, khóa sửa danh sách đề, khóa đổi Exam Mode, khóa tắt Timer, khóa xem Properties, khóa in Score Report.
-  - **Enable Administrator Password (Argon2id)**: Đặt mật khẩu quản trị. Khi bật, mọi thay đổi trong `Options` và các thao tác bị hạn chế sẽ yêu cầu mở khóa qua nút **`🔒 Unlock Admin`** trên thanh trên cùng; có thể bật thêm yêu cầu mật khẩu khi bắt đầu thi hoặc xem lịch sử.
+### 6.1. Tab Quản lý Đề thi
+- **Thêm đề thi (`.vcex` / `.json`)**: Tải lên gói đề mới từ máy tính.
+- **Quét lại thư mục**: Nạp các tệp `.vcex`/`.json` chép trực tiếp vào `./data/exams` trên server.
+- **Bật / Tắt đề thi**: Ẩn hoặc hiện đề thi trên trang chủ `/` (khi tắt, thí sinh không thấy và không thể bắt đầu đề đó).
+- **Mật khẩu đề thi (`Mật khẩu`)**:
+  - Đặt mật khẩu riêng cho từng đề (được hash bằng Argon2id); các đề đang có mật khẩu sẽ hiện badge `🔒 MK`.
+  - Nhấn **Xóa mật khẩu (Null)** để cho phép thí sinh vào thi không cần mật khẩu.
+- **Props / Rename / Del**: Xem chi tiết (hiển thị tên tệp ngắn gọn), đổi tên đề, hoặc xóa đề.
+
+### 6.2. Tab Cài đặt & Phân quyền (`Options & Classroom Administration`)
+- **General & Exam Behavior**: Cấu hình xáo trộn mặc định cho Training Mode, bật/tắt `Previous & Review`, `Show Answer`, `Pause`, `View Answers`, `Calculator`, giao diện màu, cỡ chữ, và Export/Import Language JSON.
+- **Administrative & Password Protection**:
+  - Ẩn số thứ tự đề/câu gốc, khóa xóa lịch sử, khóa đổi Exam Mode, khóa tắt Timer, khóa xem Properties, khóa in Score Report.
+  - Đặt hoặc đổi mật khẩu Admin (Argon2id), bật yêu cầu mật khẩu Admin khi bắt đầu thi hoặc xem lịch sử.
+
+### 6.3. Tab Lịch sử & Phiên thi
+- Xem toàn bộ lịch sử thi, tải RTF, xóa lịch sử hoặc xóa các phiên đang lưu.
 
 ---
 
-## 7. Định Dạng Gói Đề Mở `.vcex` (Tự Tạo Đề Mới)
+## 7. Định Dạng Gói Đề Mở `.vcex` & `.json` (Tự Tạo Đề Mới)
 
 Một tệp `.vcex` là tệp **ZIP** chuẩn có cấu trúc:
 
@@ -130,65 +134,32 @@ my-exam.vcex
     └── exhibit1.png
 ```
 
-Ngoài ra, bạn có thể tải trực tiếp tệp **`exam.json`** (không cần nén ZIP nếu đề không có ảnh đính kèm).
+Nếu đề không có ảnh đính kèm, bạn có thể tải lên trực tiếp tệp **`.json`**. Xem sẵn 2 tệp mẫu trong thư mục `sample_exams/`:
+- `sample_exams/sample_exam.json`
+- `sample_exams/sample_exam.vcex`
 
-### Ví dụ tối thiểu `exam.json`
-```json
-{
-  "schema_version": "1.0",
-  "exam_number": "DEMO-001",
-  "title": "Demo Practice Exam",
-  "description": "Sample JSON exam",
-  "exam_type": "standard",
-  "passing_score": 700,
-  "time_limit_minutes": 30,
-  "sections": [
-    { "id": "sec-1", "title": "Core Concepts" }
-  ],
-  "case_studies": [],
-  "questions": [
-    {
-      "id": "q1",
-      "section_id": "sec-1",
-      "prompt_html": "<p>HTTPS sử dụng cổng TCP mặc định nào?</p>",
-      "explanation_html": "<p>HTTPS dùng cổng 443.</p>",
-      "points": 1,
-      "kind": {
-        "type": "multiple_choice",
-        "choices": [
-          { "id": "a", "text_html": "80" },
-          { "id": "b", "text_html": "443" }
-        ],
-        "correct_ids": ["b"],
-        "multi_select": false,
-        "allow_shuffle": true
-      }
-    }
-  ]
-}
-```
 > Tham khảo thêm cấu trúc đầy đủ của cả 9 dạng câu hỏi tại [model.rs](crates/vce-core/src/model.rs) và [parser.rs](crates/vce-core/src/parser.rs).
 
 ---
 
 ## 8. Lệnh Vận Hành Docker Trên Server `192.168.1.5`
 
-Kết nối SSH tới máy chủ theo [SSH_CONNECTION.md](../SSH_CONNECTION.md) và thao tác tại thư mục `~/vce-web`:
+Thao tác tại thư mục `~/vce-web` (container chạy múi giờ `Asia/Ho_Chi_Minh` GMT+7, mount `./crates/vce-server/static` vào `/app/static` qua `STATIC_DIR`):
 
 ```bash
 cd ~/vce-web
 
-# Kiểm tra trạng thái & healthcheck
+# Kiểm tra trạng thái, healthcheck & giờ hệ thống trong container
 sudo docker ps --filter name=vce-web
+sudo docker exec vce-web date
 
 # Xem logs real-time
 sudo docker logs -f vce-web
 
-# Khởi động lại container (dữ liệu SQLite và đề thi vẫn giữ nguyên trong ./data)
-sudo docker compose restart
+# Sửa HTML/CSS/JS: chỉ cần chép file mới vào ~/vce-web/crates/vce-server/static/ (áp dụng ngay, không cần rebuild)
 
-# Cập nhật mã nguồn và build lại image
-sudo docker compose up -d --build
+# Sửa code Rust: rebuild nhanh nhờ BuildKit cache dependencies
+sudo docker compose up -d --build vce-web
 
 # Sao lưu CSDL và kho đề thi
 tar -czf vce-backup-$(date +%F).tar.gz data/
