@@ -122,11 +122,26 @@ async function loadOptions() {
   $("opt-pw-hist").checked = o.require_password_view_history;
 }
 
+function formatDateTime(iso) {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return String(iso ?? "").slice(0, 19).replace("T", " ");
+  return new Intl.DateTimeFormat("sv-SE", {
+    timeZone: "Asia/Ho_Chi_Minh",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: false,
+  }).format(d);
+}
+
 async function loadHistoryAndSessions() {
   const [history, sessions] = await Promise.all([api("/api/history"), api("/api/sessions")]);
   $("admin-history-tbody").innerHTML = history.map((h) => `
     <tr>
-      <td>${esc(h.exam_datetime.slice(0, 19).replace("T", " "))}</td>
+      <td>${esc(formatDateTime(h.exam_datetime))}</td>
       <td>${esc(h.candidate_name)}</td>
       <td>${esc(h.exam_name)}</td>
       <td><strong>${h.candidate_score}</strong></td>
@@ -137,7 +152,7 @@ async function loadHistoryAndSessions() {
 
   $("admin-sessions-tbody").innerHTML = sessions.map((s) => `
     <tr>
-      <td>${esc(s.updated_at.slice(0, 19).replace("T", " "))}</td>
+      <td>${esc(formatDateTime(s.updated_at))}</td>
       <td>${esc(s.candidate_name)}</td>
       <td>${esc(s.exam_title)}</td>
       <td>${s.percent_complete}%</td>
