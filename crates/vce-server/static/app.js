@@ -789,6 +789,78 @@ function formatCorrectAnswerSummary(cq, interactiveEl) {
   return "";
 }
 
+const SKIP_LETTER_PREFIX = /\b(?:Control|Part|Section|Plan|Type|Grade|Class|Group|Phase|Tier|Appendix|Annex|Table|Figure|Exhibit|Model|Claude|Schedule|Vitamin|Track|Version|Step|Level|Category|Zone|Region|Rule|Point)\s+$/i;
+const CHOICE_CONTEXT_PREFIX = /(?:Options?|Choices?|Đáp án|Lựa chọn|→|->|=>)\s*(?:[A-F]\s*(?:,|and|or|và|hoặc|&)\s*)*$/i;
+const VI_A_FOLLOW = /^\s+(?:là|đúng|sai|chỉ|cần|thiếu|không|vẫn|bỏ|chọn|tin|dùng|nên|có|bị|gây|giúp|cho|cung|đảm|quá|thực|hiện|ở|trong|vì|do|đều)(?!\p{L})/u;
+const EN_A_FOLLOW = /^\s+(?:is|are|was|were|would|could|should|can|cannot|does|do|did|will|has|have|had|only|merely|simply|incorrectly|correctly|focuses|suggests|proposes|assumes|allows|omits|violates|fails|uses|creates|adds|removes|keeps|defines|gives|permits|addresses|establishes)\b/;
+const ALPHA_OR_NUM = /[\p{L}\p{N}]/u;
+
+function remapExplanationLetters(html, q) {
+  if (!html || q?.kind?.type !== "multiple_choice") return html;
+  const choices = q.kind.choices || [];
+  if (choices.length === 0 || choices.length > 6) return html;
+  const map = {};
+  let changed = false;
+  choices.forEach((ch, idx) => {
+    const id = String(ch.id || "").trim().toUpperCase();
+    if (/^[A-F]$/.test(id)) {
+      const displayed = String.fromCharCode(65 + idx);
+      map[id] = displayed;
+      if (id !== displayed) changed = true;
+    }
+  });
+  if (!changed) return html;
+
+  const tpl = document.createElement("template");
+  tpl.innerHTML = html;
+  const walker = document.createTreeWalker(tpl.content, NodeFilter.SHOW_TEXT);
+  let node;
+  while ((node = walker.nextNode())) {
+    const txt = node.nodeValue;
+    if (!txt || !/[A-F]/.test(txt)) continue;
+    let out = "";
+    for (let i = 0; i < txt.length; i++) {
+      const ch = txt[i];
+      if (!map[ch]) {
+        out += ch;
+        continue;
+      }
+      const prev = i > 0 ? txt[i - 1] : " ";
+      const nxt = i + 1 < txt.length ? txt[i + 1] : " ";
+      if (ALPHA_OR_NUM.test(prev) || ALPHA_OR_NUM.test(nxt) || "/-&".includes(prev) || "/-".includes(nxt)) {
+        out += ch;
+        continue;
+      }
+      const pre = txt.slice(Math.max(0, i - 25), i);
+      const post = txt.slice(i + 1, i + 26);
+      if (SKIP_LETTER_PREFIX.test(pre)) {
+        out += ch;
+        continue;
+      }
+      let isChoiceRef = false;
+      if (CHOICE_CONTEXT_PREFIX.test(pre)) {
+        isChoiceRef = true;
+      } else if (/\(\s*(?:[A-F]\s*[,;]\s*)*$/.test(pre) && /^\s*(?:[,;]\s*[A-F]\s*)*\)/.test(post)) {
+        isChoiceRef = true;
+      } else if (/(?:^|\s)(?:and|or|và|hoặc|,)\s+$/i.test(pre) || /^\s*(?:,|and|or|và|hoặc)\s+[A-F](?!\p{L})/iu.test(post)) {
+        isChoiceRef = true;
+      } else if (ch !== "A") {
+        isChoiceRef = true;
+      } else if (
+        /^\s*:/.test(post) ||
+        VI_A_FOLLOW.test(post) ||
+        EN_A_FOLLOW.test(post) ||
+        /(?:so|making|than|như|chọn|với|là)\s+$/i.test(pre)
+      ) {
+        isChoiceRef = true;
+      }
+      out += isChoiceRef ? map[ch] : ch;
+    }
+    node.nodeValue = out;
+  }
+  return tpl.innerHTML;
+}
+
 async function showAnswerNow() {
   const ex = state.exam;
   const q = currentQuestion();
@@ -803,7 +875,8 @@ async function showAnswerNow() {
     box.className = "feedback-box vce-answer";
     const statusHtml = `<span class="${res.is_correct ? "badge-pass" : "badge-fail"}" style="margin-right:10px">${res.is_correct ? "✓ Correct!" : "✗ Incorrect"}</span>`;
     const ansHtml = answerText ? `<div>${statusHtml}<strong>Answer: ${esc(answerText)}</strong></div>` : `<div>${statusHtml}</div>`;
-    const expHtml = res.explanation_html ? `<div style="margin-top:8px"><strong>Explanation:</strong><div>${res.explanation_html}</div></div>` : "";
+    const remappedExp = remapExplanationLetters(res.explanation_html || "", q);
+    const expHtml = remappedExp ? `<div style="margin-top:8px"><strong>Explanation:</strong><div>${remappedExp}</div></div>` : "";
     box.innerHTML = `${ansHtml}${expHtml}`;
     box.classList.remove("hidden");
     return res.is_correct;
@@ -1158,7 +1231,7 @@ $("btn-report-review").addEventListener("click", () => {
           <span class="${res.is_correct ? "badge-pass" : "badge-fail"}">${res.is_correct ? "✓ Correct" : "✗ Incorrect"}</span>
         </div>
         ${q.prompt_html}
-        <div class="muted" style="margin-top:6px"><strong>Explanation:</strong> ${q.explanation_html || "N/A"}</div>
+        <div class="muted" style="margin-top:6px"><strong>Explanation:</strong> ${remapExplanationLetters(q.explanation_html || "", q) || "N/A"}</div>
       </div>`;
     }).join("");
   }
