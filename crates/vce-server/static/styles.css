@@ -327,6 +327,37 @@ body.theme-contrast .btn-primary { color: #000; }
 }
 .choice-item.ans-wrong .choice-letter { color: #dc2626; }
 
+mark.kw-mark {
+  padding: 1px 4px;
+  border-radius: 4px;
+  font-weight: 700;
+}
+mark.kw-q {
+  background: #fef08a;
+  color: #713f12;
+  border-bottom: 2px solid #ca8a04;
+}
+mark.kw-a {
+  background: #bbf7d0;
+  color: #14532d;
+  border-bottom: 2px solid #16a34a;
+}
+.kw-chip-q {
+  background: #fef08a;
+  color: #713f12;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-weight: 600;
+}
+.kw-chip-a {
+  background: #bbf7d0;
+  color: #14532d;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-weight: 600;
+}
+.study-kw-data { display: none; }
+
 .exam-footer {
   display: flex;
   flex-wrap: wrap;

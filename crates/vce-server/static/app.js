@@ -816,6 +816,7 @@ function remapExplanationLetters(html, q) {
   const walker = document.createTreeWalker(tpl.content, NodeFilter.SHOW_TEXT);
   let node;
   while ((node = walker.nextNode())) {
+    if (node.parentElement?.closest(".kw-chip-q, .kw-chip-a")) continue;
     const txt = node.nodeValue;
     if (!txt || !/[A-F]/.test(txt)) continue;
     let out = "";
@@ -861,6 +862,111 @@ function remapExplanationLetters(html, q) {
   return tpl.innerHTML;
 }
 
+const KW_STOPWORDS = new Set([
+  "the","and","for","that","with","this","from","which","when","where","what","how","who","whom","whose",
+  "are","was","were","will","would","could","should","have","has","had","been","being","into","onto",
+  "about","above","below","between","among","through","during","before","after","under","over","such",
+  "than","then","only","also","more","most","each","every","some","many","much","other","another",
+  "both","all","any","not","none","does","did","doing","make","made","using","used","use","based",
+  "following","question","select","correct","answer","presents","part","solution","most","appropriate",
+  "best","serves","team","system","model","claude","you","your","they","their","them","its","can","may"
+]);
+
+function extractAutoKeywords(q, cq) {
+  const stripHtml = (h) => {
+    const t = document.createElement("template");
+    t.innerHTML = h || "";
+    return (t.content.textContent || "").replace(/\s+/g, " ").trim();
+  };
+  const tokenize = (txt) => {
+    const matches = txt.match(/[A-Za-z0-9][A-Za-z0-9_-]{2,}/g) || [];
+    const seen = new Set();
+    const out = [];
+    for (const w of matches) {
+      const low = w.toLowerCase();
+      if (KW_STOPWORDS.has(low) || seen.has(low) || /^\d+$/.test(w)) continue;
+      seen.add(low);
+      out.push(w);
+    }
+    return out;
+  };
+  const qText = stripHtml(q?.prompt_html);
+  const qTokens = tokenize(qText).slice(0, 6);
+  let aTokens = [];
+  const k = cq?.kind;
+  if (k?.type === "multiple_choice") {
+    const cidSet = new Set(k.correct_ids || []);
+    const correctTxt = (k.choices || []).filter((c) => cidSet.has(c.id)).map((c) => stripHtml(c.text_html)).join(" ");
+    const wrongTxt = (k.choices || []).filter((c) => !cidSet.has(c.id)).map((c) => stripHtml(c.text_html)).join(" ");
+    const wrongSet = new Set(tokenize(wrongTxt).map((w) => w.toLowerCase()));
+    const allCorrect = tokenize(correctTxt);
+    const uniqueCorrect = allCorrect.filter((w) => !wrongSet.has(w.toLowerCase()));
+    aTokens = (uniqueCorrect.length >= 2 ? uniqueCorrect : allCorrect).slice(0, 6);
+  } else if (k?.type === "fill_in_the_blank") {
+    aTokens = (k.accepted_answers || []).slice(0, 4);
+  }
+  return { qKws: qTokens, aKws: aTokens };
+}
+
+function extractStudyKeywords(expHtml, q, cq) {
+  const tpl = document.createElement("template");
+  tpl.innerHTML = expHtml || "";
+  const kwEl = tpl.content.querySelector(".study-kw-data");
+  if (kwEl) {
+    const parseList = (s) => String(s || "").split("|").map((x) => x.trim()).filter((x) => x.length >= 2);
+    const qKws = parseList(kwEl.dataset.qKw);
+    const aKws = parseList(kwEl.dataset.aKw);
+    if (qKws.length > 0 || aKws.length > 0) return { qKws, aKws, curated: true };
+  }
+  const auto = extractAutoKeywords(q, cq);
+  return { ...auto, curated: false };
+}
+
+function unwrapKwMarks(rootEl) {
+  if (!rootEl) return;
+  rootEl.querySelectorAll("mark.kw-mark").forEach((m) => {
+    const txt = document.createTextNode(m.textContent || "");
+    m.replaceWith(txt);
+  });
+  rootEl.normalize();
+}
+
+function highlightKeywordsInElement(rootEl, keywords, cls) {
+  if (!rootEl || !keywords || keywords.length === 0) return;
+  unwrapKwMarks(rootEl);
+  const cleaned = [...new Set(keywords.map((k) => String(k || "").trim()).filter((k) => k.length >= 2))]
+    .sort((a, b) => b.length - a.length);
+  if (cleaned.length === 0) return;
+  const escaped = cleaned.map((k) => k.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  const re = new RegExp(`(?<![\\p{L}\\p{N}])(${escaped.join("|")})(?![\\p{L}\\p{N}])`, "giu");
+
+  const walker = document.createTreeWalker(rootEl, NodeFilter.SHOW_TEXT);
+  const textNodes = [];
+  let n;
+  while ((n = walker.nextNode())) {
+    if (n.nodeValue && !n.parentElement?.closest("mark.kw-mark")) textNodes.push(n);
+  }
+  for (const node of textNodes) {
+    const txt = node.nodeValue;
+    re.lastIndex = 0;
+    if (!re.test(txt)) continue;
+    re.lastIndex = 0;
+    const frag = document.createDocumentFragment();
+    let lastIdx = 0;
+    let match;
+    while ((match = re.exec(txt)) !== null) {
+      if (match.index > lastIdx) frag.appendChild(document.createTextNode(txt.slice(lastIdx, match.index)));
+      const mk = document.createElement("mark");
+      mk.className = `kw-mark ${cls}`;
+      mk.textContent = match[0];
+      frag.appendChild(mk);
+      lastIdx = re.lastIndex;
+    }
+    if (lastIdx < txt.length) frag.appendChild(document.createTextNode(txt.slice(lastIdx)));
+    node.replaceWith(frag);
+  }
+}
+
 async function showAnswerNow() {
   const ex = state.exam;
   const q = currentQuestion();
@@ -871,13 +977,34 @@ async function showAnswerNow() {
       body: JSON.stringify({ exam_id: ex.exam_id, question_id: q.id, answer: ex.answers[q.id] || null }),
     });
     const answerText = formatCorrectAnswerSummary(res.correct_question, $("question-interactive"));
+    const remappedExp = remapExplanationLetters(res.explanation_html || "", q);
+
+    if (ex.training_mode) {
+      const { qKws, aKws, curated } = extractStudyKeywords(remappedExp, q, res.correct_question);
+      $("question-prompt").innerHTML = q.prompt_html;
+      highlightKeywordsInElement($("question-prompt"), qKws, "kw-q");
+      if (q.kind?.type === "multiple_choice") {
+        $("question-interactive").querySelectorAll(".choice-item.ans-correct > div").forEach((el) => {
+          highlightKeywordsInElement(el, aKws, "kw-a");
+        });
+      } else if (q.kind?.type === "create_a_tree") {
+        $("question-interactive").querySelectorAll(".tree-node, .list-item-btn").forEach((el) => {
+          highlightKeywordsInElement(el, aKws, "kw-a");
+        });
+      }
+      var autoKwBanner = (!curated && (qKws.length || aKws.length))
+        ? `<div style="margin-top:6px"><strong>📌 Từ khóa:</strong> ${qKws.map((k) => `<mark class="kw-chip-q">${esc(k)}</mark>`).join(" ")} ${aKws.length ? `→ ${aKws.map((k) => `<mark class="kw-chip-a">${esc(k)}</mark>`).join(" ")}` : ""}</div>`
+        : "";
+    } else {
+      var autoKwBanner = "";
+    }
+
     const box = $("feedback-box");
     box.className = "feedback-box vce-answer";
     const statusHtml = `<span class="${res.is_correct ? "badge-pass" : "badge-fail"}" style="margin-right:10px">${res.is_correct ? "✓ Correct!" : "✗ Incorrect"}</span>`;
     const ansHtml = answerText ? `<div>${statusHtml}<strong>Answer: ${esc(answerText)}</strong></div>` : `<div>${statusHtml}</div>`;
-    const remappedExp = remapExplanationLetters(res.explanation_html || "", q);
     const expHtml = remappedExp ? `<div style="margin-top:8px"><strong>Explanation:</strong><div>${remappedExp}</div></div>` : "";
-    box.innerHTML = `${ansHtml}${expHtml}`;
+    box.innerHTML = `${ansHtml}${autoKwBanner}${expHtml}`;
     box.classList.remove("hidden");
     return res.is_correct;
   } catch (e) {
