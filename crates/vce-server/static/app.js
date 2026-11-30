@@ -368,6 +368,8 @@ function renderQuestionKind(q, container) {
       const letter = String.fromCharCode(65 + idx);
       const row = document.createElement("label");
       row.className = `choice-item ${selected.has(ch.id) ? "selected" : ""}`;
+      row.dataset.choiceId = ch.id;
+      row.dataset.letter = letter;
       row.innerHTML = `
         <input type="${k.multi_select ? "checkbox" : "radio"}" name="mc-${esc(q.id)}" ${selected.has(ch.id) ? "checked" : ""} />
         <span class="choice-letter">${letter}.</span>
@@ -743,6 +745,50 @@ function renderQuestionKind(q, container) {
   }
 }
 
+function formatCorrectAnswerSummary(cq, interactiveEl) {
+  const k = cq?.kind;
+  if (!k) return "";
+  if (k.type === "multiple_choice") {
+    const correctIds = new Set(k.correct_ids || []);
+    const letters = [];
+    if (interactiveEl) {
+      interactiveEl.querySelectorAll(".choice-item").forEach((el) => {
+        const isCorrect = correctIds.has(el.dataset.choiceId);
+        el.classList.toggle("ans-correct", isCorrect);
+        el.classList.toggle("ans-wrong", !isCorrect);
+        if (isCorrect && el.dataset.letter) letters.push(el.dataset.letter);
+      });
+    }
+    return letters.join("");
+  }
+  if (k.type === "fill_in_the_blank") return (k.accepted_answers || []).join(" / ");
+  if (k.type === "build_list_and_reorder") {
+    const map = Object.fromEntries((k.choices || []).map((c) => [c.id, c.label]));
+    return (k.correct_order || []).map((id) => map[id] || id).join(" → ");
+  }
+  if (k.type === "hot_area") {
+    const map = Object.fromEntries((k.regions || []).map((r) => [r.id, r.label || r.id]));
+    return (k.correct_region_ids || []).map((id) => map[id] || id).join(", ");
+  }
+  if (k.type === "select_and_place") {
+    const dzMap = Object.fromEntries((k.dropzones || []).map((d) => [d.id, d.label || d.id]));
+    const dgMap = Object.fromEntries((k.draggables || []).map((d) => [d.id, d.label || d.id]));
+    return Object.entries(k.correct_placements || {}).map(([dz, dg]) => `${dzMap[dz] || dz}: ${dgMap[dg] || dg}`).join("; ");
+  }
+  if (k.type === "create_a_tree") {
+    const nMap = Object.fromEntries((k.nodes || []).map((n) => [n.id, n.label || n.id]));
+    const cMap = Object.fromEntries((k.choices || []).map((c) => [c.id, c.label || c.id]));
+    return Object.entries(k.correct_assignments || {}).map(([nid, cids]) => `${nMap[nid] || nid}: ${(cids || []).map((id) => cMap[id] || id).join(", ")}`).join("; ");
+  }
+  if (k.type === "drop_and_connect") {
+    const nMap = Object.fromEntries((k.nodes || []).map((n) => [n.id, n.label || n.id]));
+    const cMap = Object.fromEntries((k.connector_types || []).map((c) => [c.id, c.label || c.id]));
+    return (k.correct_links || []).map((l) => `${nMap[l.from_id] || l.from_id} → ${nMap[l.to_id] || l.to_id} (${cMap[l.connector_id] || l.connector_id})`).join("; ");
+  }
+  if (k.type === "point_and_shoot") return `(${k.target_x}, ${k.target_y}), r=${k.radius}`;
+  return "";
+}
+
 async function showAnswerNow() {
   const ex = state.exam;
   const q = currentQuestion();
@@ -752,9 +798,13 @@ async function showAnswerNow() {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ exam_id: ex.exam_id, question_id: q.id, answer: ex.answers[q.id] || null }),
     });
+    const answerText = formatCorrectAnswerSummary(res.correct_question, $("question-interactive"));
     const box = $("feedback-box");
-    box.className = `feedback-box ${res.is_correct ? "ok" : "bad"}`;
-    box.innerHTML = `<strong>${res.is_correct ? "✓ Correct!" : "✗ Incorrect"}</strong><div>${res.explanation_html || ""}</div>`;
+    box.className = "feedback-box vce-answer";
+    const statusHtml = `<span class="${res.is_correct ? "badge-pass" : "badge-fail"}" style="margin-right:10px">${res.is_correct ? "✓ Correct!" : "✗ Incorrect"}</span>`;
+    const ansHtml = answerText ? `<div>${statusHtml}<strong>Answer: ${esc(answerText)}</strong></div>` : `<div>${statusHtml}</div>`;
+    const expHtml = res.explanation_html ? `<div style="margin-top:8px"><strong>Explanation:</strong><div>${res.explanation_html}</div></div>` : "";
+    box.innerHTML = `${ansHtml}${expHtml}`;
     box.classList.remove("hidden");
     return res.is_correct;
   } catch (e) {

@@ -312,6 +312,20 @@ body.theme-contrast .btn-primary { color: #000; }
 }
 .feedback-box.ok { background: #dcfce7; color: #14532d; border-color: #16a34a; }
 .feedback-box.bad { background: #fee2e2; color: #7f1d1d; border-color: #dc2626; }
+.feedback-box.vce-answer { background: #fefce8; color: #1e293b; border-color: #ca8a04; }
+
+.choice-item.ans-correct {
+  color: #15803d;
+  border-color: #16a34a;
+  background: rgba(22, 163, 74, 0.08);
+}
+.choice-item.ans-correct .choice-letter { color: #15803d; }
+.choice-item.ans-wrong {
+  color: #dc2626;
+  border-color: rgba(220, 38, 38, 0.45);
+  background: rgba(239, 68, 68, 0.04);
+}
+.choice-item.ans-wrong .choice-letter { color: #dc2626; }
 
 .exam-footer {
   display: flex;
