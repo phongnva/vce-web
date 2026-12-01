@@ -262,7 +262,9 @@ function beginExamRunner(examState) {
   showView("view-exam");
   $("saved-banner").classList.add("hidden");
   $("hud-exam-title").textContent = examState.exam_title;
-  $("hud-mode-badge").textContent = examState.training_mode ? "Training Mode" : "Exam Mode";
+  const modeBadge = $("hud-mode-badge");
+  modeBadge.textContent = examState.training_mode ? "Training Mode" : "Exam Mode";
+  modeBadge.className = `pill ${examState.training_mode ? "pill-training" : "pill-exam"}`;
 
   const opts = state.options;
   $("btn-prev").classList.toggle("hidden", !opts.enable_previous_and_review);
