@@ -16,7 +16,7 @@
   - `vce-web` (`127.0.0.1:8080` → container `:8080`), timezone `TZ=Asia/Ho_Chi_Minh` (`GMT+7`)
   - Persistent volume: `./data:/data` (`vcesimulator.db` + `/data/exams/*.vcex|*.json`)
   - Live UI volume: `./crates/vce-server/static:/app/static:ro` with `STATIC_DIR=/app/static`
-  - Secrets in `~/vce-web/.env` (never commit): `CLOUDFLARE_TUNNEL_TOKEN`, `ADMIN_PASSWORD`
+  - Secrets & auth config in `~/vce-web/.env` (never commit): `CLOUDFLARE_TUNNEL_TOKEN`, `ADMIN_PASSWORD`, `PUBLIC_BASE_URL`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `ADMIN_GOOGLE_EMAILS`, `USER_SESSION_TTL_DAYS`
 
 ---
 
@@ -41,7 +41,7 @@
 | `src/routes.rs` | Axum router, Google OAuth2 + local auth + admin user/access endpoints, `STATIC_DIR` disk-first asset serving with `rust-embed` fallback & `Cache-Control: no-store, must-revalidate` |
 | `static/index.html` + `app.js` | Candidate portal (`/`) — User login modal (Google + Local + Admin Local fallback), exam list, Start modal, 9-type exam runner, VCE-style Show Answer + Training Mode keyword highlight, Score Report, user-scoped History/Sessions |
 | `static/admin.html` + `admin.js` | Admin portal (`/admexam`) — Google OAuth (for `role="admin"` / `ADMIN_GOOGLE_EMAILS`) + Argon2id local fallback, upload/rescan/enable-disable/`access_mode`/per-exam password/rename/delete, User management (`role`: `user`/`vip`/`admin`, `is_active`, local user creation), Options, History/Sessions |
-| `static/styles.css` | Shared themes (`classic`, `light`, `dark`, `high-contrast`), modern card/button/modal styles, `.ans-correct` / `.ans-wrong` / `.vce-answer`, `.kw-q` / `.kw-a` |
+| `static/styles.css` | Shared themes (`classic`, `light`, `dark`, `contrast`), modern `Inter` card/pill/modal/Google-button styles, `.ans-correct` / `.ans-wrong` / `.vce-answer`, `.kw-q` / `.kw-a`, responsive `.exam-footer` |
 
 ---
 

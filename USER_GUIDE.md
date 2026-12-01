@@ -13,12 +13,17 @@ Tài liệu hướng dẫn sử dụng đầy đủ cho thí sinh, người tạ
 
 ---
 
-## 2. Giao Diện Trang Thi (`/`)
+## 2. Giao Diện Trang Thi (`/`) & Đăng Nhập
 
 Trên thanh điều hướng trên cùng gồm có:
-- **Danh sách đề (`Exam List`)**: Hiển thị các bộ đề đang được Admin **bật** (`enabled`). Đề có đặt mật khẩu riêng sẽ hiển thị biểu tượng `🔒` bên cạnh tiêu đề.
-- **Lịch sử & Phiên lưu (`History & Sessions`)**: Xem kết quả các lần thi trước và khôi phục bài thi đang làm dở.
+- **Logo `CP Certificate Practice`**: Bấm vào để quay về màn hình danh sách đề.
+- **Danh sách đề (`Exam List`)**: Hiển thị các bộ đề đang được Admin **bật** (`enabled`), kèm huy hiệu quyền truy cập (ví dụ đề `🔒` đặt mật khẩu riêng, hoặc đề giới hạn `vip`).
+- **Lịch sử & Phiên lưu (`History & Sessions`)**: Xem kết quả các lần thi trước và khôi phục bài thi đang làm dở (dữ liệu tách riêng theo từng tài khoản; múi giờ `GMT+7`).
 - **Chọn ngôn ngữ nhanh**: Chuyển đổi tức thì giữa `Tiếng Việt`, `English`, `Deutsch`, `Français`, `Русский`.
+- **Đăng nhập / Tài khoản (`Đăng nhập`)**:
+  - **Đăng nhập bằng Google**: Xác thực OAuth 2.0 + PKCE nhanh bằng tài khoản Gmail.
+  - **Tài khoản Email Local** *(dự phòng)*: Đăng nhập hoặc đăng ký tài khoản email/mật khẩu cục bộ ngay trên modal.
+  - **Tài khoản Admin Local** *(dự phòng khi OAuth gặp lỗi)*: Mục **"dự phòng OAuth lỗi"** ở cuối modal cho phép nhập mật khẩu Admin để vào làm bài ngay.
 
 > Trang thi không hiển thị tên tệp nguồn, không hiển thị dòng `File` trong `Exam Properties`, và không chứa các nút chỉnh sửa của quản trị viên.
 
@@ -47,12 +52,17 @@ Nhấn **`Begin Exam`** để vào phòng thi.
 
 ## 4. Hướng Dẫn Thao Tác Trong Phòng Thi & 9 Dạng Câu Hỏi
 
-### 4.1. Thanh điều khiển & Phím tắt
+### 4.1. Bố cục giao diện, Thanh điều khiển & Phím tắt
+Phòng thi chia làm 3 vùng rõ ràng:
+- **Thanh HUD phía trên**: Tên đề, tiến độ (`Question X / Y`), chế độ (`Exam Mode` / `Training Mode`), nút đánh dấu (`Alt+M`), thanh cỡ chữ (`A — A`, `13px–24px`), đồng hồ đếm ngược, `Calc`, `Pause`, `Save Session`, `End Exam`.
+- **Chân trang góc dưới bên trái**: `Review Items`, `Exhibits`, `Reset`, `Print Item`.
+- **Chân trang góc dưới bên phải** *(cụm thao tác làm bài chính, thứ tự từ trái sang phải)*: **`Show Answer`**, **`← Previous`**, **`Next →`** (trên màn hình nhỏ cụm này tự động đưa lên trên để bấm nhanh).
+
 | Nút chức năng | Phím tắt | Mô tả |
 | :--- | :--- | :--- |
 | **Mark** | `Alt + M` | Đánh dấu câu hỏi để kiểm tra lại sau. |
+| **Show Answer** | `Ctrl + S` | Chấm thử câu hiện tại ngay lập tức: tô **xanh lá** đáp án đúng, tô **đỏ** đáp án sai đang chọn, và mở khung **Answer / Explanation** nền vàng chuẩn VCE Player. Khi bật **Training Mode**, hệ thống tự tô sáng các **từ khóa trọng tâm ngắn gọn** trong câu hỏi (vàng) và đáp án đúng (xanh lá) để học và ghi nhớ nhanh. |
 | **Previous / Next** | `Alt + P` / `Alt + N` | Chuyển về câu trước hoặc sang câu kế tiếp (`Finish ✓` ở câu cuối). |
-| **Show Answer** | `Ctrl + S` | Chấm thử câu hiện tại và xem giải thích (`Explanation`) ngay lập tức. |
 | **Pause** | `Alt + S` | Tạm dừng đồng hồ và che nội dung câu hỏi. |
 | **Save Session** | `Alt + V` | Lưu toàn bộ tiến trình đang làm (đáp án, câu đánh dấu, thời gian) và quay về trang chính. |
 | **End Exam** | `Alt + E` | Nộp bài thi và chuyển sang màn hình Score Report. |
