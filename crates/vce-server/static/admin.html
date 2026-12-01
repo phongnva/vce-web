@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Certificate Practice — Admin</title>
-  <link rel="stylesheet" href="/styles.css?v=20261201" />
+  <link rel="stylesheet" href="/styles.css?v=20261201b" />
 </head>
 <body class="theme-classic">
   <header class="topbar">
@@ -37,6 +37,7 @@
     <section id="admin-console" class="hidden">
       <div class="tabs-inline" style="margin-bottom:16px">
         <button class="tab-btn active" id="atab-exams">Quản lý Đề thi</button>
+        <button class="tab-btn" id="atab-users">Quản lý User</button>
         <button class="tab-btn" id="atab-options">Cài đặt &amp; Phân quyền</button>
         <button class="tab-btn" id="atab-history">Lịch sử &amp; Phiên thi</button>
       </div>
@@ -69,6 +70,7 @@
                 <th>Điểm đạt</th>
                 <th>Tệp</th>
                 <th>Trạng thái</th>
+                <th>Quyền truy cập</th>
                 <th>Thao tác</th>
               </tr>
             </thead>
@@ -126,7 +128,41 @@
             <label>Set / Change Admin Password: <input type="password" id="opt-new-pw" placeholder="Để trống nếu giữ nguyên" /></label>
             <label><input type="checkbox" id="opt-pw-start" /> Require password to start exam</label>
             <label><input type="checkbox" id="opt-pw-hist" /> Require password to view history</label>
+            <hr />
+            <label><input type="checkbox" id="opt-req-user-login" /> Yêu cầu User đăng nhập để vào thi</label>
+            <label><input type="checkbox" id="opt-allow-local-user" /> Cho phép User đăng nhập Email/Mật khẩu dự phòng</label>
           </div>
+        </div>
+      </div>
+
+      <!-- TAB 2B: USERS -->
+      <div id="apanel-users" class="card hidden">
+        <div class="section-header">
+          <div>
+            <h2>Quản lý Người dùng (Google &amp; Local)</h2>
+            <p class="muted">Xem tài khoản đã đăng nhập, nâng/hạ quyền (User / VIP), khóa tài khoản hoặc tạo tài khoản Local dự phòng.</p>
+          </div>
+          <div class="toolbar">
+            <button class="btn btn-primary btn-sm" id="btn-admin-create-user">+ Tạo User Local</button>
+            <button class="btn btn-secondary btn-sm" id="btn-admin-refresh-users">↻ Làm mới</button>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>ID</th>
+                <th>Email</th>
+                <th>Tên hiển thị</th>
+                <th>Nguồn</th>
+                <th>Role</th>
+                <th>Trạng thái</th>
+                <th>Đăng nhập cuối</th>
+                <th>Thao tác</th>
+              </tr>
+            </thead>
+            <tbody id="admin-users-tbody"></tbody>
+          </table>
         </div>
       </div>
 
@@ -171,6 +207,6 @@
   </div>
 
   <div id="toast" class="toast hidden"></div>
-  <script type="module" src="/admin.js?v=20261201"></script>
+  <script type="module" src="/admin.js?v=20261201b"></script>
 </body>
 </html>

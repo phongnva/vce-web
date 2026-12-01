@@ -106,19 +106,27 @@ Truy cập **`/admexam`** và đăng nhập bằng mật khẩu quản trị (`A
 - **Thêm đề thi (`.vcex` / `.json`)**: Tải lên gói đề mới từ máy tính.
 - **Quét lại thư mục**: Nạp các tệp `.vcex`/`.json` chép trực tiếp vào `./data/exams` trên server.
 - **Bật / Tắt đề thi**: Ẩn hoặc hiện đề thi trên trang chủ `/` (khi tắt, thí sinh không thấy và không thể bắt đầu đề đó).
+- **Quyền truy cập (`Public` / `Cần Login` / `VIP / Giới hạn`)**: Phân quyền nhanh từng bộ đề cho khách, user đã đăng nhập, hoặc tài khoản `vip`.
 - **Mật khẩu đề thi (`Mật khẩu`)**:
   - Đặt mật khẩu riêng cho từng đề (được hash bằng Argon2id); các đề đang có mật khẩu sẽ hiện badge `🔒 MK`.
   - Nhấn **Xóa mật khẩu (Null)** để cho phép thí sinh vào thi không cần mật khẩu.
 - **Props / Rename / Del**: Xem chi tiết (hiển thị tên tệp ngắn gọn), đổi tên đề, hoặc xóa đề.
 
-### 6.2. Tab Cài đặt & Phân quyền (`Options & Classroom Administration`)
+### 6.2. Tab Quản lý User
+- Xem danh sách người dùng đã đăng nhập bằng **Google** hoặc **Email/Mật khẩu Local**.
+- Nâng/hạ `Role` (`user` ↔ `vip`), **Khóa / Mở khóa** tài khoản, hoặc tạo nhanh tài khoản User Local dự phòng.
+
+### 6.3. Tab Cài đặt & Phân quyền (`Options & Classroom Administration`)
 - **General & Exam Behavior**: Cấu hình xáo trộn mặc định cho Training Mode, bật/tắt `Previous & Review`, `Show Answer`, `Pause`, `View Answers`, `Calculator`, giao diện màu, cỡ chữ, và Export/Import Language JSON.
 - **Administrative & Password Protection**:
   - Ẩn số thứ tự đề/câu gốc, khóa xóa lịch sử, khóa đổi Exam Mode, khóa tắt Timer, khóa xem Properties, khóa in Score Report.
   - Đặt hoặc đổi mật khẩu Admin (Argon2id), bật yêu cầu mật khẩu Admin khi bắt đầu thi hoặc xem lịch sử.
+  - Bật/tắt **Yêu cầu User đăng nhập để vào thi** và **Cho phép User đăng nhập Email/Mật khẩu dự phòng** (hữu ích khi Google OAuth chưa cấu hình hoặc gặp sự cố).
 
-### 6.3. Tab Lịch sử & Phiên thi
-- Xem toàn bộ lịch sử thi, tải RTF, xóa lịch sử hoặc xóa các phiên đang lưu.
+### 6.4. Tab Lịch sử & Phiên thi
+- Xem toàn bộ lịch sử thi của mọi học viên, tải RTF, xóa lịch sử hoặc xóa các phiên đang lưu.
+
+> **Cấu hình Đăng nhập Google:** Trên Google Cloud Console tạo OAuth 2.0 Client ID (Web application) với Redirect URI `https://training.tpa-space.site/api/auth/google/callback`, sau đó điền `GOOGLE_CLIENT_ID` và `GOOGLE_CLIENT_SECRET` vào `~/vce-web/.env` rồi chạy `sudo docker compose up -d vce-web`. Nếu Google OAuth gặp lỗi, luôn có thể đăng nhập bằng **tài khoản Admin Local** ngay trong modal Đăng nhập hoặc tại `/admexam`.
 
 ---
 

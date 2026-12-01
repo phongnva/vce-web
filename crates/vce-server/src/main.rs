@@ -1,9 +1,10 @@
 mod auth;
+mod authz;
 mod db;
 mod routes;
 
-use crate::auth::AdminTokenStore;
-use crate::routes::{build_router, scan_exams_directory, AppState};
+use crate::auth::{AdminTokenStore, OAuthStateStore};
+use crate::routes::{build_router, scan_exams_directory, AppState, GoogleOAuthConfig};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -56,6 +57,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         pool,
         exams_dir,
         admin_tokens: AdminTokenStore::default(),
+        oauth_states: OAuthStateStore::default(),
+        http_client: reqwest::Client::new(),
+        oauth_config: GoogleOAuthConfig::from_env(),
     });
 
     let (mut opts, existing_hash) = db::get_settings(&state.pool).await?;
@@ -118,6 +122,9 @@ mod tests {
             pool,
             exams_dir,
             admin_tokens: AdminTokenStore::default(),
+            oauth_states: OAuthStateStore::default(),
+            http_client: reqwest::Client::new(),
+            oauth_config: GoogleOAuthConfig::default(),
         });
         assert_eq!(scan_exams_directory(&state).await.unwrap(), 1);
 
@@ -231,6 +238,71 @@ mod tests {
             .unwrap();
         assert_eq!(reenable_res.status(), StatusCode::OK);
 
+        // 4b-auth. Unauthenticated start must be rejected when require_user_login=true; Admin token bypasses it
+        let unauth_start = app
+            .clone()
+            .oneshot(
+                Request::post("/api/sessions/start")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"exam_id":1,"options":{"candidate_name":"Guest","mode":{"mode":"all"},"training_mode":false,"randomize_questions":false,"randomize_choices":false,"timer_on":true}}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(unauth_start.status(), StatusCode::FORBIDDEN);
+
+        let admin_bypass_start = app
+            .clone()
+            .oneshot(
+                Request::post("/api/sessions/start")
+                    .header("x-admin-token", &token)
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"exam_id":1,"options":{"candidate_name":"Admin","mode":{"mode":"all"},"training_mode":false,"randomize_questions":false,"randomize_choices":false,"timer_on":true}}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(admin_bypass_start.status(), StatusCode::OK);
+
+        // Register local fallback user -> extract session cookie -> verify /api/auth/me
+        let reg_res = app
+            .clone()
+            .oneshot(
+                Request::post("/api/auth/register")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"email":"learner@example.com","display_name":"Learner One","password":"password123"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(reg_res.status(), StatusCode::CREATED);
+        let set_cookie = reg_res
+            .headers()
+            .get("set-cookie")
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_string();
+
+        let me_res = app
+            .clone()
+            .oneshot(
+                Request::get("/api/auth/me")
+                    .header("cookie", &set_cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(me_res.status(), StatusCode::OK);
+        let me_bytes = axum::body::to_bytes(me_res.into_body(), 1024 * 16).await.unwrap();
+        let me_json: serde_json::Value = serde_json::from_slice(&me_bytes).unwrap();
+        assert_eq!(me_json["authenticated"], true);
+        assert_eq!(me_json["user"]["email"], "learner@example.com");
+
         // 4c. Per-exam password: set -> require on start -> wrong=403 -> right=200 -> clear(null)=200 without pass
         let set_pw_res = app
             .clone()
@@ -252,6 +324,7 @@ mod tests {
             .clone()
             .oneshot(
                 Request::post("/api/sessions/start")
+                    .header("cookie", &set_cookie)
                     .header("content-type", "application/json")
                     .body(Body::from(r#"{"exam_id":1,"options":{"candidate_name":"A","mode":{"mode":"all"},"training_mode":false,"randomize_questions":false,"randomize_choices":false,"timer_on":true}}"#))
                     .unwrap(),
@@ -264,6 +337,7 @@ mod tests {
             .clone()
             .oneshot(
                 Request::post("/api/sessions/start")
+                    .header("cookie", &set_cookie)
                     .header("content-type", "application/json")
                     .body(Body::from(r#"{"exam_id":1,"exam_password":"wrong","options":{"candidate_name":"A","mode":{"mode":"all"},"training_mode":false,"randomize_questions":false,"randomize_choices":false,"timer_on":true}}"#))
                     .unwrap(),
@@ -276,6 +350,7 @@ mod tests {
             .clone()
             .oneshot(
                 Request::post("/api/sessions/start")
+                    .header("cookie", &set_cookie)
                     .header("content-type", "application/json")
                     .body(Body::from(r#"{"exam_id":1,"exam_password":"exam-secret","options":{"candidate_name":"A","mode":{"mode":"all"},"training_mode":false,"randomize_questions":false,"randomize_choices":false,"timer_on":true}}"#))
                     .unwrap(),
@@ -304,6 +379,7 @@ mod tests {
             .clone()
             .oneshot(
                 Request::post("/api/sessions/start")
+                    .header("cookie", &set_cookie)
                     .header("content-type", "application/json")
                     .body(Body::from(r#"{"exam_id":1,"options":{"candidate_name":"A","mode":{"mode":"all"},"training_mode":false,"randomize_questions":false,"randomize_choices":false,"timer_on":true}}"#))
                     .unwrap(),
@@ -311,6 +387,71 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(start_after_clear.status(), StatusCode::OK);
+
+        // 4d. Restricted access_mode -> regular user blocked (403) -> admin promotes to vip -> allowed (200)
+        let set_restr = app
+            .clone()
+            .oneshot(
+                Request::patch("/api/exams/1/access")
+                    .header("x-admin-token", &token)
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"access_mode":"restricted"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(set_restr.status(), StatusCode::OK);
+
+        let user_blocked = app
+            .clone()
+            .oneshot(
+                Request::post("/api/sessions/start")
+                    .header("cookie", &set_cookie)
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"exam_id":1,"options":{"candidate_name":"A","mode":{"mode":"all"},"training_mode":false,"randomize_questions":false,"randomize_choices":false,"timer_on":true}}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(user_blocked.status(), StatusCode::FORBIDDEN);
+
+        let promote_res = app
+            .clone()
+            .oneshot(
+                Request::patch("/api/admin/users/1")
+                    .header("x-admin-token", &token)
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"role":"vip"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(promote_res.status(), StatusCode::OK);
+
+        let vip_allowed = app
+            .clone()
+            .oneshot(
+                Request::post("/api/sessions/start")
+                    .header("cookie", &set_cookie)
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"exam_id":1,"options":{"candidate_name":"A","mode":{"mode":"all"},"training_mode":false,"randomize_questions":false,"randomize_choices":false,"timer_on":true}}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(vip_allowed.status(), StatusCode::OK);
+
+        // Google OAuth fallback redirect when unconfigured
+        let google_unconf = app
+            .clone()
+            .oneshot(Request::get("/api/auth/google/login").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert!(google_unconf.status().is_redirection());
+        assert_eq!(
+            google_unconf.headers().get("location").unwrap().to_str().unwrap(),
+            "/?auth_error=google_not_configured"
+        );
 
         // 5. Root HTML & /admexcam served via rust-embed
         let res = app

@@ -39,6 +39,15 @@ const state = {
   options: null,
   adminToken: sessionStorage.getItem("vce_admin_token") || "",
   adminAuthorized: false,
+  auth: {
+    authenticated: false,
+    user: null,
+    admin_authorized: false,
+    google_enabled: false,
+    allow_local_user_login: true,
+    require_user_login: true,
+  },
+  localAuthMode: "login",
   pendingStartExamId: null,
   exam: null,
   timerHandle: null,
@@ -103,22 +112,86 @@ function applyAppearance() {
   });
 }
 
-async function refreshAdminStatus() {
+const AUTH_ERRORS = {
+  google_not_configured: "Google OAuth chưa được cấu hình (GOOGLE_CLIENT_ID / SECRET). Hãy dùng Email hoặc Admin Local bên dưới.",
+  oauth_cancelled: "Bạn đã hủy đăng nhập Google.",
+  oauth_missing_params: "Thiếu tham số phản hồi từ Google OAuth.",
+  oauth_invalid_state: "Phiên đăng nhập Google đã hết hạn hoặc không hợp lệ. Vui lòng thử lại.",
+  oauth_token_failed: "Không thể xác thực với Google OAuth. Bạn có thể đăng nhập bằng Admin Local bên dưới.",
+  oauth_unreachable: "Không kết nối được tới Google OAuth. Bạn có thể đăng nhập bằng Admin Local bên dưới.",
+  oauth_userinfo_failed: "Không lấy được thông tin tài khoản Google.",
+  email_missing: "Tài khoản Google không cung cấp địa chỉ email.",
+  email_not_verified: "Email Google chưa được xác minh.",
+  account_suspended: "Tài khoản của bạn hiện đang bị khóa bởi quản trị viên.",
+};
+
+function renderAuthNav() {
+  const { authenticated, user, admin_authorized, allow_local_user_login } = state.auth;
+  const loggedIn = authenticated || admin_authorized;
+  $("btn-nav-login").classList.toggle("hidden", loggedIn);
+  $("user-chip").classList.toggle("hidden", !loggedIn);
+  $("local-auth-wrap").classList.toggle("hidden", allow_local_user_login === false);
+  if (loggedIn) {
+    const img = $("user-avatar");
+    if (user?.avatar_url) {
+      img.src = user.avatar_url;
+      img.classList.remove("hidden");
+    } else {
+      img.classList.add("hidden");
+    }
+    $("user-name-label").textContent = user ? user.display_name : "Admin Local";
+    const rolePill = $("user-role-pill");
+    if (admin_authorized) {
+      rolePill.textContent = "Admin";
+      rolePill.className = "pill pill-training";
+    } else {
+      rolePill.textContent = (user?.role || "user").toUpperCase();
+      rolePill.className = "pill";
+    }
+  }
+}
+
+function openLoginModal(errMsg = "", expandAdminFallback = false) {
+  const banner = $("login-error-banner");
+  if (errMsg) {
+    banner.textContent = errMsg;
+    banner.classList.remove("hidden");
+  } else {
+    banner.classList.add("hidden");
+  }
+  $("admin-fallback-form").classList.toggle("hidden", !expandAdminFallback);
+  $("modal-login").classList.remove("hidden");
+}
+
+async function refreshAuth() {
   try {
-    const st = await api("/api/admin/status");
-    state.adminAuthorized = st.authorized;
+    const me = await api("/api/auth/me");
+    state.auth = me;
+    state.adminAuthorized = Boolean(me.admin_authorized);
   } catch {
     state.adminAuthorized = false;
   }
+  renderAuthNav();
 }
 
 async function loadInitial() {
   try {
     state.options = await api("/api/settings");
     applyAppearance();
-    await refreshAdminStatus();
+    await refreshAuth();
     await loadExams();
     await checkSavedBanner();
+
+    const params = new URLSearchParams(window.location.search);
+    const errCode = params.get("auth_error");
+    if (errCode) {
+      const msg = AUTH_ERRORS[errCode] || `Lỗi đăng nhập (${errCode}). Bạn có thể dùng Admin Local bên dưới.`;
+      const isOAuthFail = errCode.startsWith("oauth_") || errCode === "google_not_configured";
+      openLoginModal(msg, isOAuthFail);
+      params.delete("auth_error");
+      const cleanUrl = params.toString() ? `${window.location.pathname}?${params}` : window.location.pathname;
+      window.history.replaceState({}, "", cleanUrl);
+    }
   } catch (e) {
     toast(e.message);
   }
@@ -151,8 +224,11 @@ async function loadExams() {
   }
   for (const ex of state.exams) {
     const tr = document.createElement("tr");
+    const lockedBadge = !ex.can_access
+      ? ` <span class="pill" style="font-size:11px;margin-left:6px" title="${esc(ex.access_reason || "")}">🔒 ${state.auth.authenticated || state.adminAuthorized ? "Giới hạn" : "Cần đăng nhập"}</span>`
+      : "";
     tr.innerHTML = `
-      <td><strong>${esc(ex.title)}</strong>${ex.has_password ? ' <span title="Đề yêu cầu mật khẩu">🔒</span>' : ""}</td>
+      <td><strong>${esc(ex.title)}</strong>${ex.has_password ? ' <span title="Đề yêu cầu mật khẩu">🔑</span>' : ""}${lockedBadge}</td>
       <td>${esc(ex.exam_number)}</td>
       <td>${esc(ex.exam_type)}</td>
       <td>${ex.questions_count}</td>
@@ -167,6 +243,13 @@ async function loadExams() {
 }
 
 async function openStartModal(examId) {
+  const exMeta = state.exams.find((x) => x.id === examId);
+  if (exMeta && exMeta.can_access === false) {
+    if (!state.auth.authenticated && !state.adminAuthorized) {
+      return openLoginModal(exMeta.access_reason || "Vui lòng đăng nhập để bắt đầu làm bài.");
+    }
+    return toast(exMeta.access_reason || "Bạn chưa có quyền truy cập đề thi này.");
+  }
   try {
     const details = await api(`/api/exams/${examId}/details`);
     state.pendingStartExamId = examId;
@@ -177,7 +260,7 @@ async function openStartModal(examId) {
     $("start-count").value = Math.min(5, rec.questions_count);
     $("start-range-b").max = rec.questions_count;
     $("start-range-b").value = rec.questions_count;
-    $("start-candidate").value = state.options.default_candidate_name || "Candidate";
+    $("start-candidate").value = state.auth.user?.display_name || (state.adminAuthorized ? "Admin" : state.options.default_candidate_name || "Candidate");
     $("start-candidate").disabled = state.options.reset_candidate_name_each_exam && !state.adminAuthorized;
 
     const secBox = $("start-sections-box");
@@ -1206,6 +1289,9 @@ function formatDateTime(iso) {
 }
 
 async function loadHistoryView(tab = "history") {
+  if (state.auth?.require_user_login && !state.auth?.authenticated && !state.adminAuthorized) {
+    return openLoginModal("Vui lòng đăng nhập để xem lịch sử & phiên lưu của bạn.");
+  }
   try {
     showView("view-history");
     $("htab-history").classList.toggle("active", tab === "history");
@@ -1279,14 +1365,117 @@ $("exam-tbody").addEventListener("click", async (e) => {
   if (act === "start") openStartModal(id);
   if (act === "props") {
     if (state.options.disable_view_properties && !state.adminAuthorized) return toast("Restricted by administrator");
-    const d = await api(`/api/exams/${id}/details`);
-    openGenericModal("Exam Properties", `
-      <p><strong>Title:</strong> ${esc(d.record.title)}</p>
-      <p><strong>Exam #:</strong> ${esc(d.record.exam_number)} | <strong>Type:</strong> ${esc(d.record.exam_type)}</p>
-      <p><strong>Questions:</strong> ${d.record.questions_count} | <strong>Sections:</strong> ${d.record.sections_count} | <strong>Case Studies:</strong> ${d.case_studies_count}</p>
-      <p><strong>Passing Score:</strong> ${d.record.passing_score} | <strong>Time Limit:</strong> ${d.record.time_limit_minutes} min</p>
-      <p class="muted">${esc(d.description)}</p>`);
+    const exMeta = state.exams.find((x) => x.id === id);
+    if (exMeta && exMeta.can_access === false) {
+      if (!state.auth.authenticated && !state.adminAuthorized) {
+        return openLoginModal(exMeta.access_reason || "Vui lòng đăng nhập để xem chi tiết đề thi.");
+      }
+      return toast(exMeta.access_reason || "Bạn chưa có quyền truy cập đề thi này.");
+    }
+    try {
+      const d = await api(`/api/exams/${id}/details`);
+      openGenericModal("Exam Properties", `
+        <p><strong>Title:</strong> ${esc(d.record.title)}</p>
+        <p><strong>Exam #:</strong> ${esc(d.record.exam_number)} | <strong>Type:</strong> ${esc(d.record.exam_type)}</p>
+        <p><strong>Questions:</strong> ${d.record.questions_count} | <strong>Sections:</strong> ${d.record.sections_count} | <strong>Case Studies:</strong> ${d.case_studies_count}</p>
+        <p><strong>Passing Score:</strong> ${d.record.passing_score} | <strong>Time Limit:</strong> ${d.record.time_limit_minutes} min</p>
+        <p class="muted">${esc(d.description)}</p>`);
+    } catch (err) {
+      toast(err.message);
+    }
   }
+});
+
+// Login & Auth Events
+$("btn-nav-login").addEventListener("click", () => openLoginModal());
+$("btn-close-login").addEventListener("click", () => $("modal-login").classList.add("hidden"));
+$("btn-google-login").addEventListener("click", () => {
+  if (!state.auth.google_enabled) {
+    return openLoginModal(AUTH_ERRORS.google_not_configured, true);
+  }
+  window.location.href = "/api/auth/google/login";
+});
+$("tab-local-login").addEventListener("click", () => {
+  state.localAuthMode = "login";
+  $("tab-local-login").classList.add("active");
+  $("tab-local-register").classList.remove("active");
+  $("local-name-wrap").classList.add("hidden");
+  $("btn-local-submit").textContent = "Đăng nhập bằng Email";
+});
+$("tab-local-register").addEventListener("click", () => {
+  state.localAuthMode = "register";
+  $("tab-local-register").classList.add("active");
+  $("tab-local-login").classList.remove("active");
+  $("local-name-wrap").classList.remove("hidden");
+  $("btn-local-submit").textContent = "Tạo tài khoản mới";
+});
+$("local-auth-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const email = $("local-email").value.trim();
+  const password = $("local-password").value;
+  const display_name = $("local-display-name").value.trim();
+  try {
+    if (state.localAuthMode === "register") {
+      await api("/api/auth/register", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email, display_name: display_name || email.split("@")[0], password }),
+      });
+      toast("Đăng ký & đăng nhập thành công!");
+    } else {
+      await api("/api/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email, password }),
+      });
+      toast("Đăng nhập thành công!");
+    }
+    $("modal-login").classList.add("hidden");
+    $("local-password").value = "";
+    await refreshAuth();
+    await loadExams();
+    await checkSavedBanner();
+  } catch (err) {
+    openLoginModal(err.message);
+  }
+});
+$("btn-toggle-admin-fallback").addEventListener("click", () => {
+  $("admin-fallback-form").classList.toggle("hidden");
+  if (!$("admin-fallback-form").classList.contains("hidden")) $("fallback-admin-pw").focus();
+});
+$("admin-fallback-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  try {
+    const res = await api("/api/admin/unlock", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ password: $("fallback-admin-pw").value }),
+    });
+    state.adminToken = res.token;
+    sessionStorage.setItem("vce_admin_token", res.token);
+    $("fallback-admin-pw").value = "";
+    $("modal-login").classList.add("hidden");
+    toast("Đã đăng nhập quyền Admin Local!");
+    await refreshAuth();
+    await loadExams();
+    await checkSavedBanner();
+  } catch (err) {
+    openLoginModal(err.message, true);
+  }
+});
+$("btn-nav-logout").addEventListener("click", async () => {
+  try {
+    await api("/api/auth/logout", { method: "POST" });
+  } catch {}
+  if (state.adminToken) {
+    try { await api("/api/admin/lock", { method: "POST" }); } catch {}
+    state.adminToken = "";
+    sessionStorage.removeItem("vce_admin_token");
+  }
+  toast("Đã đăng xuất.");
+  await refreshAuth();
+  await loadExams();
+  await checkSavedBanner();
 });
 
 document.querySelectorAll('input[name="exam-mode"]').forEach((r) => {

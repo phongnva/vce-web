@@ -1,11 +1,16 @@
-use crate::auth::{extract_admin_token, hash_password, verify_password, AdminTokenStore};
+use crate::auth::{
+    build_clear_session_cookie, build_session_cookie, extract_admin_token, extract_cookie,
+    generate_pkce_pair, generate_random_token, hash_password, hash_session_token,
+    verify_password, AdminTokenStore, OAuthStateStore, USER_SESSION_COOKIE,
+};
+use crate::authz::authorize_exam_access;
 use crate::db::{
-    self, AppOptions, ExamRecord, HistoryRow, SavedSessionRow, SessionState,
+    self, AppOptions, ExamRecord, HistoryRow, SavedSessionRow, SessionState, UserRecord,
 };
 use axum::body::Body;
 use axum::extract::{Multipart, Path, Query, State};
 use axum::http::{header, HeaderMap, StatusCode};
-use axum::response::{IntoResponse, Response};
+use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{get, patch, post};
 use axum::{Json, Router};
 use rust_embed::RustEmbed;
@@ -28,11 +33,63 @@ use vce_core::scorer::{grade_exam, is_answer_correct};
 #[folder = "static/"]
 struct StaticAssets;
 
+#[derive(Clone, Default)]
+pub struct GoogleOAuthConfig {
+    pub client_id: String,
+    pub client_secret: String,
+    pub public_base_url: String,
+    pub session_ttl_days: i64,
+}
+
+impl GoogleOAuthConfig {
+    pub fn from_env() -> Self {
+        let client_id = std::env::var("GOOGLE_CLIENT_ID")
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        let client_secret = std::env::var("GOOGLE_CLIENT_SECRET")
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        let public_base_url = std::env::var("PUBLIC_BASE_URL")
+            .unwrap_or_else(|_| "http://localhost:8080".into())
+            .trim()
+            .trim_end_matches('/')
+            .to_string();
+        let session_ttl_days = std::env::var("USER_SESSION_TTL_DAYS")
+            .ok()
+            .and_then(|v| v.parse::<i64>().ok())
+            .filter(|&d| d > 0)
+            .unwrap_or(7);
+        Self {
+            client_id,
+            client_secret,
+            public_base_url,
+            session_ttl_days,
+        }
+    }
+
+    pub fn is_enabled(&self) -> bool {
+        !self.client_id.is_empty() && !self.client_secret.is_empty()
+    }
+
+    pub fn is_https(&self) -> bool {
+        self.public_base_url.starts_with("https://")
+    }
+
+    pub fn redirect_uri(&self) -> String {
+        format!("{}/api/auth/google/callback", self.public_base_url)
+    }
+}
+
 #[derive(Clone)]
 pub struct AppState {
     pub pool: SqlitePool,
     pub exams_dir: PathBuf,
     pub admin_tokens: AdminTokenStore,
+    pub oauth_states: OAuthStateStore,
+    pub http_client: reqwest::Client,
+    pub oauth_config: GoogleOAuthConfig,
 }
 
 #[derive(Debug, Serialize)]
@@ -202,6 +259,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/exams/scan", post(rescan_exams))
         .route("/api/exams/{id}", patch(rename_exam).delete(remove_exam))
         .route("/api/exams/{id}/enabled", patch(toggle_exam_enabled))
+        .route("/api/exams/{id}/access", patch(set_exam_access_handler))
         .route("/api/exams/{id}/password", patch(set_exam_password_handler))
         .route("/api/exams/{id}/details", get(get_exam_details))
         .route("/api/exams/{id}/assets/{*asset_path}", get(get_exam_asset))
@@ -216,6 +274,14 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/history/{id}", get(get_history_detail))
         .route("/api/history/{id}/rtf", get(export_history_rtf))
         .route("/api/settings", get(get_app_settings).put(update_app_settings))
+        .route("/api/auth/me", get(auth_me))
+        .route("/api/auth/google/login", get(google_login))
+        .route("/api/auth/google/callback", get(google_callback))
+        .route("/api/auth/login", post(local_login))
+        .route("/api/auth/register", post(local_register))
+        .route("/api/auth/logout", post(user_logout))
+        .route("/api/admin/users", get(admin_list_users).post(admin_create_user))
+        .route("/api/admin/users/{id}", patch(admin_update_user))
         .route("/api/admin/unlock", post(unlock_admin))
         .route("/api/admin/lock", post(lock_admin))
         .route("/api/admin/status", get(admin_status))
@@ -230,23 +296,53 @@ async fn healthz() -> impl IntoResponse {
     Json(serde_json::json!({ "status": "ok" }))
 }
 
-async fn get_exams(State(state): State<Arc<AppState>>, headers: HeaderMap) -> ApiResult<Json<Vec<ExamRecord>>> {
+async fn current_user(state: &AppState, headers: &HeaderMap) -> Option<UserRecord> {
+    let raw = extract_cookie(headers, USER_SESSION_COOKIE)?;
+    let hash = hash_session_token(&raw);
+    db::get_user_by_session_hash(&state.pool, &hash)
+        .await
+        .ok()
+        .flatten()
+}
+
+#[derive(Serialize)]
+struct ExamListItem {
+    #[serde(flatten)]
+    record: ExamRecord,
+    can_access: bool,
+    access_reason: Option<String>,
+}
+
+async fn get_exams(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> ApiResult<Json<Vec<ExamListItem>>> {
     let (opts, _) = db::get_settings(&state.pool)
         .await
         .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     let is_admin = is_admin_token_valid(&state, &headers).await;
+    let user = current_user(&state, &headers).await;
     let mut exams = db::list_exams(&state.pool)
         .await
         .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     if !is_admin {
         exams.retain(|e| e.enabled);
     }
-    if opts.hide_filename_column && !is_admin {
-        for e in &mut exams {
-            e.file_path = "[hidden]".into();
-        }
-    }
-    Ok(Json(exams))
+    let items = exams
+        .into_iter()
+        .map(|mut e| {
+            let decision = authorize_exam_access(&e, user.as_ref(), is_admin, &opts);
+            if opts.hide_filename_column && !is_admin {
+                e.file_path = "[hidden]".into();
+            }
+            ExamListItem {
+                record: e,
+                can_access: decision.allowed,
+                access_reason: decision.reason,
+            }
+        })
+        .collect();
+    Ok(Json(items))
 }
 
 async fn upload_exam(
@@ -392,6 +488,31 @@ async fn set_exam_password_handler(
     Ok(Json(rec))
 }
 
+#[derive(Deserialize)]
+struct SetExamAccessBody {
+    access_mode: String,
+}
+
+async fn set_exam_access_handler(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(id): Path<i64>,
+    Json(body): Json<SetExamAccessBody>,
+) -> ApiResult<Json<ExamRecord>> {
+    if !is_admin_token_valid(&state, &headers).await {
+        return Err(err_resp(StatusCode::FORBIDDEN, "Only administrator can change exam access mode"));
+    }
+    let mode = match body.access_mode.trim() {
+        "public" | "login_required" | "restricted" => body.access_mode.trim(),
+        _ => return Err(err_resp(StatusCode::BAD_REQUEST, "Invalid access_mode")),
+    };
+    let rec = db::set_exam_access_mode(&state.pool, id, mode)
+        .await
+        .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "Exam not found"))?;
+    Ok(Json(rec))
+}
+
 #[derive(Serialize)]
 struct ExamDetailsResponse {
     record: ExamRecord,
@@ -411,12 +532,17 @@ async fn get_exam_details(
         .await
         .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     let is_admin = is_admin_token_valid(&state, &headers).await;
+    let user = current_user(&state, &headers).await;
     let mut rec = db::get_exam(&state.pool, id)
         .await
         .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
         .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "Exam not found"))?;
-    if !rec.enabled && !is_admin {
-        return Err(err_resp(StatusCode::FORBIDDEN, "This exam is currently disabled by administrator"));
+    let decision = authorize_exam_access(&rec, user.as_ref(), is_admin, &opts);
+    if !decision.allowed {
+        return Err(err_resp(
+            StatusCode::FORBIDDEN,
+            decision.reason.unwrap_or_else(|| "Access denied".into()),
+        ));
     }
     let (pkg, _) = load_exam_package_from_record(&rec).await?;
     if opts.hide_filename_column && !is_admin {
@@ -493,6 +619,8 @@ async fn start_exam_session(
         .await
         .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     let admin = is_admin_authorized(&state, &headers, &opts).await;
+    let is_admin_tok = is_admin_token_valid(&state, &headers).await;
+    let user = current_user(&state, &headers).await;
     if opts.require_password_start_exam && opts.use_admin_password && !admin {
         return Err(err_resp(StatusCode::FORBIDDEN, "Administrator password required to start exam"));
     }
@@ -501,8 +629,12 @@ async fn start_exam_session(
         .await
         .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
         .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "Exam not found"))?;
-    if !rec.enabled && !is_admin_token_valid(&state, &headers).await {
-        return Err(err_resp(StatusCode::FORBIDDEN, "This exam is currently disabled by administrator"));
+    let decision = authorize_exam_access(&rec, user.as_ref(), is_admin_tok, &opts);
+    if !decision.allowed {
+        return Err(err_resp(
+            StatusCode::FORBIDDEN,
+            decision.reason.unwrap_or_else(|| "Access denied".into()),
+        ));
     }
     if let Some(ref hash) = rec.exam_password_hash {
         let provided = req.exam_password.as_deref().unwrap_or("");
@@ -537,12 +669,19 @@ async fn start_exam_session(
         launch.randomize_choices = true;
     }
 
-    let candidate_name = if launch.candidate_name.trim().is_empty() {
+    let candidate_name = if let Some(ref u) = user {
+        if launch.candidate_name.trim().is_empty() || launch.candidate_name.trim() == opts.default_candidate_name {
+            u.display_name.clone()
+        } else {
+            launch.candidate_name.trim().to_string()
+        }
+    } else if launch.candidate_name.trim().is_empty() {
         opts.default_candidate_name.clone()
     } else {
         launch.candidate_name.trim().to_string()
     };
 
+    let user_id = user.as_ref().map(|u| u.id);
     let selected = if let Some(ref ids) = req.retake_question_ids {
         let wanted: HashSet<&str> = ids.iter().map(String::as_str).collect();
         pkg.questions
@@ -551,7 +690,7 @@ async fn start_exam_session(
             .cloned()
             .collect()
     } else {
-        let wrong_counts = db::get_wrong_counts(&state.pool, &candidate_name, &rec.exam_hash)
+        let wrong_counts = db::get_wrong_counts(&state.pool, user_id, &candidate_name, &rec.exam_hash)
             .await
             .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
         select_questions(&pkg, &launch, &wrong_counts)
@@ -617,12 +756,18 @@ async fn check_single_answer(
         return Err(err_resp(StatusCode::FORBIDDEN, "Show Answer is disabled by administrator"));
     }
 
+    let is_admin = is_admin_token_valid(&state, &headers).await;
+    let user = current_user(&state, &headers).await;
     let rec = db::get_exam(&state.pool, req.exam_id)
         .await
         .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
         .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "Exam not found"))?;
-    if !rec.enabled && !is_admin_token_valid(&state, &headers).await {
-        return Err(err_resp(StatusCode::FORBIDDEN, "This exam is currently disabled by administrator"));
+    let decision = authorize_exam_access(&rec, user.as_ref(), is_admin, &opts);
+    if !decision.allowed {
+        return Err(err_resp(
+            StatusCode::FORBIDDEN,
+            decision.reason.unwrap_or_else(|| "Access denied".into()),
+        ));
     }
     let (pkg, _) = load_exam_package_from_record(&rec).await?;
     let q = pkg
@@ -647,20 +792,46 @@ struct SaveSessionRequest {
 
 async fn save_exam_session(
     State(state): State<Arc<AppState>>,
-    Json(req): Json<SaveSessionRequest>,
+    headers: HeaderMap,
+    Json(mut req): Json<SaveSessionRequest>,
 ) -> ApiResult<Json<SavedSessionRow>> {
+    let is_admin = is_admin_token_valid(&state, &headers).await;
+    let user = current_user(&state, &headers).await;
+    let uid = user.as_ref().map(|u| u.id);
+    if let Some(sid) = req.session_id {
+        if let Some(existing) = db::get_session(&state.pool, sid)
+            .await
+            .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        {
+            if !is_admin && existing.user_id != uid {
+                return Err(err_resp(StatusCode::FORBIDDEN, "Not allowed to overwrite this session"));
+            }
+        }
+    }
+    req.state.user_id = uid;
     let rec = db::get_exam(&state.pool, req.state.exam_id)
         .await
         .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
         .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "Exam not found"))?;
-    let row = db::save_session(&state.pool, req.session_id, &rec.title, &req.state)
+    let row = db::save_session(&state.pool, req.session_id, &rec.title, uid, &req.state)
         .await
         .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     Ok(Json(row))
 }
 
-async fn get_sessions(State(state): State<Arc<AppState>>) -> ApiResult<Json<Vec<SavedSessionRow>>> {
-    let rows = db::list_sessions(&state.pool)
+async fn get_sessions(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> ApiResult<Json<Vec<SavedSessionRow>>> {
+    let (opts, _) = db::get_settings(&state.pool)
+        .await
+        .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let is_admin = is_admin_token_valid(&state, &headers).await;
+    let user = current_user(&state, &headers).await;
+    if opts.require_user_login && user.is_none() && !is_admin {
+        return Ok(Json(Vec::new()));
+    }
+    let rows = db::list_sessions_for(&state.pool, user.as_ref().map(|u| u.id), is_admin)
         .await
         .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     Ok(Json(rows))
@@ -679,12 +850,19 @@ struct ResumeSessionResponse {
 
 async fn get_single_session(
     State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
     Path(id): Path<i64>,
 ) -> ApiResult<Json<ResumeSessionResponse>> {
+    let is_admin = is_admin_token_valid(&state, &headers).await;
+    let user = current_user(&state, &headers).await;
+    let uid = user.as_ref().map(|u| u.id);
     let row = db::get_session(&state.pool, id)
         .await
         .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
         .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "Saved session not found"))?;
+    if !is_admin && row.user_id != uid {
+        return Err(err_resp(StatusCode::FORBIDDEN, "Access denied to this saved session"));
+    }
     let session_state: SessionState = serde_json::from_str(&row.state_json)
         .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     let rec = db::get_exam(&state.pool, row.exam_id)
@@ -706,16 +884,33 @@ async fn get_single_session(
 
 async fn remove_session(
     State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
     Path(id): Path<i64>,
 ) -> ApiResult<StatusCode> {
+    let is_admin = is_admin_token_valid(&state, &headers).await;
+    let user = current_user(&state, &headers).await;
+    let uid = user.as_ref().map(|u| u.id);
+    if let Some(row) = db::get_session(&state.pool, id)
+        .await
+        .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+    {
+        if !is_admin && row.user_id != uid {
+            return Err(err_resp(StatusCode::FORBIDDEN, "Not allowed to delete this session"));
+        }
+    }
     db::delete_session(&state.pool, id)
         .await
         .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn clear_all_sessions(State(state): State<Arc<AppState>>) -> ApiResult<StatusCode> {
-    db::clear_sessions(&state.pool)
+async fn clear_all_sessions(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> ApiResult<StatusCode> {
+    let is_admin = is_admin_token_valid(&state, &headers).await;
+    let user = current_user(&state, &headers).await;
+    db::clear_sessions_for(&state.pool, user.as_ref().map(|u| u.id), is_admin)
         .await
         .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     Ok(StatusCode::NO_CONTENT)
@@ -749,8 +944,11 @@ struct FinishExamResponse {
 
 async fn finish_exam_session(
     State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
     Json(req): Json<FinishExamRequest>,
 ) -> ApiResult<Json<FinishExamResponse>> {
+    let user = current_user(&state, &headers).await;
+    let uid = user.as_ref().map(|u| u.id);
     let rec = db::get_exam(&state.pool, req.exam_id)
         .await
         .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
@@ -780,7 +978,7 @@ async fn finish_exam_session(
         .filter(|r| !r.is_correct && !r.is_incomplete)
         .map(|r| r.question_id.clone())
         .collect();
-    db::record_incorrect_questions(&state.pool, &req.candidate_name, &rec.exam_hash, &wrong_ids)
+    db::record_incorrect_questions(&state.pool, uid, &req.candidate_name, &rec.exam_hash, &wrong_ids)
         .await
         .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
@@ -792,7 +990,7 @@ async fn finish_exam_session(
         case_studies: pkg.case_studies,
     };
     let snapshot_json = serde_json::to_string(&snapshot).ok();
-    let hist_row = db::insert_history(&state.pool, rec.id, &report, snapshot_json)
+    let hist_row = db::insert_history(&state.pool, rec.id, uid, &report, snapshot_json)
         .await
         .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
@@ -813,14 +1011,19 @@ async fn get_history_list(
     let (opts, _) = db::get_settings(&state.pool)
         .await
         .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let is_admin = is_admin_token_valid(&state, &headers).await;
     if opts.require_password_view_history
         && opts.use_admin_password
         && !is_admin_authorized(&state, &headers, &opts).await
     {
         return Err(err_resp(StatusCode::FORBIDDEN, "Administrator password required to view history"));
     }
+    let user = current_user(&state, &headers).await;
+    if opts.require_user_login && user.is_none() && !is_admin {
+        return Err(err_resp(StatusCode::FORBIDDEN, "Vui lòng đăng nhập để xem lịch sử thi"));
+    }
 
-    let rows = db::list_history(&state.pool)
+    let rows = db::list_history_for(&state.pool, user.as_ref().map(|u| u.id), is_admin)
         .await
         .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     Ok(Json(rows))
@@ -834,16 +1037,21 @@ async fn get_history_detail(
     let (opts, _) = db::get_settings(&state.pool)
         .await
         .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let is_admin = is_admin_token_valid(&state, &headers).await;
     if opts.require_password_view_history
         && opts.use_admin_password
         && !is_admin_authorized(&state, &headers, &opts).await
     {
         return Err(err_resp(StatusCode::FORBIDDEN, "Administrator password required"));
     }
+    let user = current_user(&state, &headers).await;
     let row = db::get_history(&state.pool, id)
         .await
         .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
         .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "History record not found"))?;
+    if !is_admin && row.user_id != user.as_ref().map(|u| u.id) {
+        return Err(err_resp(StatusCode::FORBIDDEN, "Access denied to this history record"));
+    }
     Ok(Json(row))
 }
 
@@ -854,10 +1062,12 @@ async fn clear_all_history(
     let (opts, _) = db::get_settings(&state.pool)
         .await
         .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let is_admin = is_admin_token_valid(&state, &headers).await;
     if opts.disable_delete_history && !is_admin_authorized(&state, &headers, &opts).await {
         return Err(err_resp(StatusCode::FORBIDDEN, "Clearing score history is disabled by administrator"));
     }
-    db::clear_history(&state.pool)
+    let user = current_user(&state, &headers).await;
+    db::clear_history_for(&state.pool, user.as_ref().map(|u| u.id), is_admin)
         .await
         .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     Ok(StatusCode::NO_CONTENT)
@@ -870,9 +1080,12 @@ struct ExportQuery {
 
 async fn export_history_handler(
     State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
     Query(q): Query<ExportQuery>,
 ) -> ApiResult<Response> {
-    let records = db::get_history_export_records(&state.pool)
+    let is_admin = is_admin_token_valid(&state, &headers).await;
+    let user = current_user(&state, &headers).await;
+    let records = db::get_history_export_records_for(&state.pool, user.as_ref().map(|u| u.id), is_admin)
         .await
         .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     let fmt = q.format.as_deref().unwrap_or("csv").to_ascii_lowercase();
@@ -899,12 +1112,18 @@ async fn export_history_handler(
 
 async fn export_history_rtf(
     State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
     Path(id): Path<i64>,
 ) -> ApiResult<Response> {
+    let is_admin = is_admin_token_valid(&state, &headers).await;
+    let user = current_user(&state, &headers).await;
     let row = db::get_history(&state.pool, id)
         .await
         .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
         .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "History record not found"))?;
+    if !is_admin && row.user_id != user.as_ref().map(|u| u.id) {
+        return Err(err_resp(StatusCode::FORBIDDEN, "Access denied to this history record"));
+    }
     let snap_str = row
         .full_snapshot_json
         .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "No snapshot saved for this record"))?;
@@ -1010,6 +1229,400 @@ async fn admin_status(
         "protected": opts.use_admin_password,
         "authorized": authorized
     })))
+}
+
+async fn issue_user_session_cookie(state: &AppState, user_id: i64) -> Result<String, String> {
+    let raw = generate_random_token(32);
+    let hash = hash_session_token(&raw);
+    db::create_user_session(&state.pool, &hash, user_id, state.oauth_config.session_ttl_days)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(build_session_cookie(
+        &raw,
+        state.oauth_config.session_ttl_days * 86400,
+        state.oauth_config.is_https(),
+    ))
+}
+
+async fn auth_me(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> ApiResult<Json<serde_json::Value>> {
+    let (opts, _) = db::get_settings(&state.pool)
+        .await
+        .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let user = current_user(&state, &headers).await;
+    let admin_authorized = is_admin_token_valid(&state, &headers).await;
+    Ok(Json(serde_json::json!({
+        "authenticated": user.is_some(),
+        "user": user,
+        "admin_authorized": admin_authorized,
+        "google_enabled": state.oauth_config.is_enabled(),
+        "allow_local_user_login": opts.allow_local_user_login,
+        "require_user_login": opts.require_user_login,
+    })))
+}
+
+async fn google_login(State(state): State<Arc<AppState>>) -> Response {
+    if !state.oauth_config.is_enabled() {
+        return Redirect::to("/?auth_error=google_not_configured").into_response();
+    }
+    let (verifier, challenge) = generate_pkce_pair();
+    let oauth_state = state.oauth_states.create(verifier).await;
+    let redirect_uri = state.oauth_config.redirect_uri();
+
+    let url = reqwest::Url::parse_with_params(
+        "https://accounts.google.com/o/oauth2/v2/auth",
+        &[
+            ("client_id", state.oauth_config.client_id.as_str()),
+            ("redirect_uri", redirect_uri.as_str()),
+            ("response_type", "code"),
+            ("scope", "openid email profile"),
+            ("state", oauth_state.as_str()),
+            ("code_challenge", challenge.as_str()),
+            ("code_challenge_method", "S256"),
+            ("prompt", "select_account"),
+        ],
+    );
+
+    match url {
+        Ok(u) => Redirect::to(u.as_str()).into_response(),
+        Err(_) => Redirect::to("/?auth_error=oauth_url_error").into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct GoogleCallbackQuery {
+    code: Option<String>,
+    state: Option<String>,
+    error: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct GoogleTokenResponse {
+    access_token: String,
+}
+
+#[derive(Deserialize)]
+struct GoogleUserInfo {
+    sub: String,
+    email: Option<String>,
+    email_verified: Option<bool>,
+    name: Option<String>,
+    picture: Option<String>,
+}
+
+async fn google_callback(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<GoogleCallbackQuery>,
+) -> Response {
+    if !state.oauth_config.is_enabled() {
+        return Redirect::to("/?auth_error=google_not_configured").into_response();
+    }
+    if q.error.is_some() {
+        return Redirect::to("/?auth_error=oauth_cancelled").into_response();
+    }
+    let (Some(code), Some(state_tok)) = (q.code, q.state) else {
+        return Redirect::to("/?auth_error=oauth_missing_params").into_response();
+    };
+    let Some(pending) = state.oauth_states.take(&state_tok).await else {
+        return Redirect::to("/?auth_error=oauth_invalid_state").into_response();
+    };
+
+    let redirect_uri = state.oauth_config.redirect_uri();
+    let token_res = state
+        .http_client
+        .post("https://oauth2.googleapis.com/token")
+        .form(&[
+            ("client_id", state.oauth_config.client_id.as_str()),
+            ("client_secret", state.oauth_config.client_secret.as_str()),
+            ("code", code.as_str()),
+            ("code_verifier", pending.pkce_verifier.as_str()),
+            ("redirect_uri", redirect_uri.as_str()),
+            ("grant_type", "authorization_code"),
+        ])
+        .send()
+        .await;
+
+    let token_body: GoogleTokenResponse = match token_res {
+        Ok(resp) if resp.status().is_success() => match resp.json().await {
+            Ok(v) => v,
+            Err(e) => {
+                tracing::warn!("Google token JSON parse failed: {e}");
+                return Redirect::to("/?auth_error=oauth_token_failed").into_response();
+            }
+        },
+        Ok(resp) => {
+            tracing::warn!("Google token exchange failed with status {}", resp.status());
+            return Redirect::to("/?auth_error=oauth_token_failed").into_response();
+        }
+        Err(e) => {
+            tracing::warn!("Google token request error: {e}");
+            return Redirect::to("/?auth_error=oauth_unreachable").into_response();
+        }
+    };
+
+    let info_res = state
+        .http_client
+        .get("https://openidconnect.googleapis.com/v1/userinfo")
+        .bearer_auth(&token_body.access_token)
+        .send()
+        .await;
+
+    let userinfo: GoogleUserInfo = match info_res {
+        Ok(resp) if resp.status().is_success() => match resp.json().await {
+            Ok(v) => v,
+            Err(e) => {
+                tracing::warn!("Google userinfo parse failed: {e}");
+                return Redirect::to("/?auth_error=oauth_userinfo_failed").into_response();
+            }
+        },
+        Ok(resp) => {
+            tracing::warn!("Google userinfo status {}", resp.status());
+            return Redirect::to("/?auth_error=oauth_userinfo_failed").into_response();
+        }
+        Err(e) => {
+            tracing::warn!("Google userinfo network error: {e}");
+            return Redirect::to("/?auth_error=oauth_unreachable").into_response();
+        }
+    };
+
+    let Some(email) = userinfo.email.filter(|e| !e.trim().is_empty()) else {
+        return Redirect::to("/?auth_error=email_missing").into_response();
+    };
+    if !userinfo.email_verified.unwrap_or(false) {
+        return Redirect::to("/?auth_error=email_not_verified").into_response();
+    }
+
+    let user = match db::upsert_google_user(
+        &state.pool,
+        &userinfo.sub,
+        &email,
+        userinfo.name.as_deref().unwrap_or(""),
+        userinfo.picture.as_deref(),
+    )
+    .await
+    {
+        Ok(u) => u,
+        Err(e) => {
+            tracing::error!("Failed to upsert Google user: {e}");
+            return Redirect::to("/?auth_error=db_error").into_response();
+        }
+    };
+
+    if !user.is_active {
+        return Redirect::to("/?auth_error=account_suspended").into_response();
+    }
+
+    let cookie = match issue_user_session_cookie(&state, user.id).await {
+        Ok(c) => c,
+        Err(e) => {
+            tracing::error!("Failed to create user session: {e}");
+            return Redirect::to("/?auth_error=session_error").into_response();
+        }
+    };
+
+    Response::builder()
+        .status(StatusCode::FOUND)
+        .header(header::LOCATION, "/")
+        .header(header::SET_COOKIE, cookie)
+        .body(Body::empty())
+        .unwrap_or_else(|_| Redirect::to("/").into_response())
+}
+
+#[derive(Deserialize)]
+struct LocalLoginBody {
+    email: String,
+    password: String,
+}
+
+async fn local_login(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<LocalLoginBody>,
+) -> ApiResult<Response> {
+    let (opts, _) = db::get_settings(&state.pool)
+        .await
+        .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    if !opts.allow_local_user_login {
+        return Err(err_resp(StatusCode::FORBIDDEN, "Local user login is disabled by administrator"));
+    }
+    let user = db::get_user_by_email(&state.pool, &body.email)
+        .await
+        .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .ok_or_else(|| err_resp(StatusCode::UNAUTHORIZED, "Email hoặc mật khẩu không đúng"))?;
+
+    let Some(ref hash) = user.password_hash else {
+        return Err(err_resp(
+            StatusCode::UNAUTHORIZED,
+            "Tài khoản này đăng nhập bằng Google",
+        ));
+    };
+    if !verify_password(&body.password, hash) {
+        return Err(err_resp(StatusCode::UNAUTHORIZED, "Email hoặc mật khẩu không đúng"));
+    }
+    if !user.is_active {
+        return Err(err_resp(StatusCode::FORBIDDEN, "Tài khoản đã bị khóa bởi quản trị viên"));
+    }
+    let _ = db::touch_user_login(&state.pool, user.id).await;
+    let cookie = issue_user_session_cookie(&state, user.id)
+        .await
+        .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+
+    let body_json = serde_json::to_string(&serde_json::json!({ "user": user }))
+        .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::SET_COOKIE, cookie)
+        .body(Body::from(body_json))
+        .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
+}
+
+#[derive(Deserialize)]
+struct LocalRegisterBody {
+    email: String,
+    display_name: String,
+    password: String,
+}
+
+async fn local_register(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<LocalRegisterBody>,
+) -> ApiResult<Response> {
+    let (opts, _) = db::get_settings(&state.pool)
+        .await
+        .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    if !opts.allow_local_user_login {
+        return Err(err_resp(StatusCode::FORBIDDEN, "Local user registration is disabled by administrator"));
+    }
+    let email = body.email.trim().to_lowercase();
+    if !email.contains('@') || email.len() < 5 {
+        return Err(err_resp(StatusCode::BAD_REQUEST, "Email không hợp lệ"));
+    }
+    if body.password.len() < 6 {
+        return Err(err_resp(StatusCode::BAD_REQUEST, "Mật khẩu phải tối thiểu 6 ký tự"));
+    }
+    if db::get_user_by_email(&state.pool, &email)
+        .await
+        .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .is_some()
+    {
+        return Err(err_resp(StatusCode::CONFLICT, "Email này đã được đăng ký"));
+    }
+    let pw_hash = hash_password(&body.password)
+        .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let user = db::create_local_user(&state.pool, &email, &body.display_name, &pw_hash, "user")
+        .await
+        .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let cookie = issue_user_session_cookie(&state, user.id)
+        .await
+        .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+
+    let body_json = serde_json::to_string(&serde_json::json!({ "user": user }))
+        .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Response::builder()
+        .status(StatusCode::CREATED)
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::SET_COOKIE, cookie)
+        .body(Body::from(body_json))
+        .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
+}
+
+async fn user_logout(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Response {
+    if let Some(raw) = extract_cookie(&headers, USER_SESSION_COOKIE) {
+        let _ = db::delete_user_session(&state.pool, &hash_session_token(&raw)).await;
+    }
+    let clear = build_clear_session_cookie(state.oauth_config.is_https());
+    Response::builder()
+        .status(StatusCode::NO_CONTENT)
+        .header(header::SET_COOKIE, clear)
+        .body(Body::empty())
+        .unwrap_or_else(|_| StatusCode::NO_CONTENT.into_response())
+}
+
+async fn admin_list_users(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> ApiResult<Json<Vec<UserRecord>>> {
+    if !is_admin_token_valid(&state, &headers).await {
+        return Err(err_resp(StatusCode::FORBIDDEN, "Administrator authentication required"));
+    }
+    let users = db::list_users(&state.pool)
+        .await
+        .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(users))
+}
+
+#[derive(Deserialize)]
+struct AdminCreateUserBody {
+    email: String,
+    display_name: String,
+    password: String,
+    #[serde(default)]
+    role: Option<String>,
+}
+
+async fn admin_create_user(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(body): Json<AdminCreateUserBody>,
+) -> ApiResult<Json<UserRecord>> {
+    if !is_admin_token_valid(&state, &headers).await {
+        return Err(err_resp(StatusCode::FORBIDDEN, "Administrator authentication required"));
+    }
+    let email = body.email.trim().to_lowercase();
+    if !email.contains('@') {
+        return Err(err_resp(StatusCode::BAD_REQUEST, "Email không hợp lệ"));
+    }
+    if body.password.len() < 6 {
+        return Err(err_resp(StatusCode::BAD_REQUEST, "Mật khẩu tối thiểu 6 ký tự"));
+    }
+    let role = match body.role.as_deref().unwrap_or("user") {
+        "vip" => "vip",
+        _ => "user",
+    };
+    let pw_hash = hash_password(&body.password)
+        .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let user = db::create_local_user(&state.pool, &email, &body.display_name, &pw_hash, role)
+        .await
+        .map_err(|e| err_resp(StatusCode::BAD_REQUEST, e.to_string()))?;
+    Ok(Json(user))
+}
+
+#[derive(Deserialize)]
+struct AdminUpdateUserBody {
+    role: Option<String>,
+    is_active: Option<bool>,
+    password: Option<String>,
+}
+
+async fn admin_update_user(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(id): Path<i64>,
+    Json(body): Json<AdminUpdateUserBody>,
+) -> ApiResult<Json<UserRecord>> {
+    if !is_admin_token_valid(&state, &headers).await {
+        return Err(err_resp(StatusCode::FORBIDDEN, "Administrator authentication required"));
+    }
+    let role_opt = match body.role.as_deref() {
+        Some("user") => Some("user"),
+        Some("vip") => Some("vip"),
+        Some(_) => return Err(err_resp(StatusCode::BAD_REQUEST, "Invalid role")),
+        None => None,
+    };
+    let pw_hash = match body.password.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(pw) => Some(hash_password(pw).map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e))?),
+        None => None,
+    };
+    let user = db::update_user_admin(&state.pool, id, role_opt, body.is_active, pw_hash.as_deref())
+        .await
+        .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "User not found"))?;
+    Ok(Json(user))
 }
 
 async fn serve_index() -> impl IntoResponse {

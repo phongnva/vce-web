@@ -17,6 +17,10 @@ services:
       EXAMS_DIR: /data/exams
       STATIC_DIR: /app/static
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-https://training.tpa-space.site}
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+      USER_SESSION_TTL_DAYS: ${USER_SESSION_TTL_DAYS:-7}
       TZ: Asia/Ho_Chi_Minh
     restart: unless-stopped
 

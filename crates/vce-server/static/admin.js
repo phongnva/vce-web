@@ -41,11 +41,12 @@ async function api(path, opts = {}) {
 }
 
 function setAdminTab(tab) {
-  for (const t of ["exams", "options", "history"]) {
+  for (const t of ["exams", "users", "options", "history"]) {
     $(`atab-${t}`).classList.toggle("active", t === tab);
     $(`apanel-${t}`).classList.toggle("hidden", t !== tab);
   }
   if (tab === "exams") loadExams();
+  if (tab === "users") loadUsers();
   if (tab === "options") loadOptions();
   if (tab === "history") loadHistoryAndSessions();
 }
@@ -83,6 +84,13 @@ async function loadExams() {
       <td>${ex.passing_score}</td>
       <td><code>${esc(fileNameOnly(ex.file_path))}</code></td>
       <td><strong class="${ex.enabled ? "badge-pass" : "badge-fail"}">${ex.enabled ? "● Đang bật" : "○ Đang tắt"}</strong>${ex.has_password ? ' <span class="pill" style="font-size:11px;margin-left:4px" title="Đề yêu cầu mật khẩu">🔒 MK</span>' : ""}</td>
+      <td>
+        <select class="select-compact" data-act="access" data-id="${ex.id}" style="padding:4px 6px;font-size:0.82rem">
+          <option value="public" ${ex.access_mode === "public" ? "selected" : ""}>Public</option>
+          <option value="login_required" ${!ex.access_mode || ex.access_mode === "login_required" ? "selected" : ""}>Cần Login</option>
+          <option value="restricted" ${ex.access_mode === "restricted" ? "selected" : ""}>VIP / Giới hạn</option>
+        </select>
+      </td>
       <td class="toolbar">
         <button class="btn ${ex.enabled ? "btn-secondary" : "btn-primary"} btn-sm" data-act="toggle" data-enabled="${ex.enabled ? "1" : "0"}" data-id="${ex.id}">${ex.enabled ? "Tắt" : "Bật"}</button>
         <button class="btn btn-secondary btn-sm" data-act="password" data-has-pw="${ex.has_password ? "1" : "0"}" data-id="${ex.id}">Mật khẩu</button>
@@ -120,6 +128,39 @@ async function loadOptions() {
   $("opt-use-pw").checked = o.use_admin_password;
   $("opt-pw-start").checked = o.require_password_start_exam;
   $("opt-pw-hist").checked = o.require_password_view_history;
+  $("opt-req-user-login").checked = o.require_user_login !== false;
+  $("opt-allow-local-user").checked = o.allow_local_user_login !== false;
+}
+
+async function loadUsers() {
+  try {
+    const users = await api("/api/admin/users");
+    const tbody = $("admin-users-tbody");
+    if (users.length === 0) {
+      tbody.innerHTML = `<tr><td colspan="8" class="muted" style="text-align:center;padding:18px">Chưa có người dùng nào đăng nhập.</td></tr>`;
+      return;
+    }
+    tbody.innerHTML = users.map((u) => `
+      <tr>
+        <td>${u.id}</td>
+        <td>${esc(u.email)}</td>
+        <td><strong>${esc(u.display_name)}</strong></td>
+        <td><span class="pill">${esc(u.auth_provider)}</span></td>
+        <td>
+          <select class="select-compact" data-uact="role" data-uid="${u.id}" style="padding:4px 6px;font-size:0.82rem">
+            <option value="user" ${u.role === "user" ? "selected" : ""}>user</option>
+            <option value="vip" ${u.role === "vip" ? "selected" : ""}>vip</option>
+          </select>
+        </td>
+        <td><strong class="${u.is_active ? "badge-pass" : "badge-fail"}">${u.is_active ? "● Hoạt động" : "○ Đã khóa"}</strong></td>
+        <td>${esc(formatDateTime(u.last_login_at))}</td>
+        <td class="toolbar">
+          <button class="btn ${u.is_active ? "btn-danger" : "btn-primary"} btn-sm" data-uact="toggle-active" data-active="${u.is_active ? "1" : "0"}" data-uid="${u.id}">${u.is_active ? "Khóa" : "Mở khóa"}</button>
+        </td>
+      </tr>`).join("");
+  } catch (err) {
+    toast(err.message);
+  }
 }
 
 function formatDateTime(iso) {
@@ -190,6 +231,7 @@ $("btn-admin-logout").addEventListener("click", async () => {
 });
 
 $("atab-exams").addEventListener("click", () => setAdminTab("exams"));
+$("atab-users").addEventListener("click", () => setAdminTab("users"));
 $("atab-options").addEventListener("click", () => setAdminTab("options"));
 $("atab-history").addEventListener("click", () => setAdminTab("history"));
 
@@ -304,6 +346,97 @@ $("admin-exam-tbody").addEventListener("click", async (e) => {
   }
 });
 
+$("admin-exam-tbody").addEventListener("change", async (e) => {
+  const sel = e.target.closest('select[data-act="access"]');
+  if (!sel) return;
+  const id = Number(sel.dataset.id);
+  try {
+    await api(`/api/exams/${id}/access`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ access_mode: sel.value }),
+    });
+    toast(`Đã cập nhật quyền truy cập: ${sel.value}`);
+  } catch (err) {
+    toast(err.message);
+    await loadExams();
+  }
+});
+
+$("admin-users-tbody").addEventListener("change", async (e) => {
+  const sel = e.target.closest('select[data-uact="role"]');
+  if (!sel) return;
+  const uid = Number(sel.dataset.uid);
+  try {
+    await api(`/api/admin/users/${uid}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ role: sel.value }),
+    });
+    toast(`Đã đổi role user #${uid} thành ${sel.value}`);
+  } catch (err) {
+    toast(err.message);
+    await loadUsers();
+  }
+});
+
+$("admin-users-tbody").addEventListener("click", async (e) => {
+  const btn = e.target.closest('button[data-uact="toggle-active"]');
+  if (!btn) return;
+  const uid = Number(btn.dataset.uid);
+  const nextActive = btn.dataset.active !== "1";
+  try {
+    await api(`/api/admin/users/${uid}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ is_active: nextActive }),
+    });
+    toast(nextActive ? "Đã mở khóa tài khoản!" : "Đã khóa tài khoản!");
+    await loadUsers();
+  } catch (err) {
+    toast(err.message);
+  }
+});
+
+$("btn-admin-refresh-users").addEventListener("click", loadUsers);
+$("btn-admin-create-user").addEventListener("click", () => {
+  $("modal-generic-title").textContent = "Tạo tài khoản User Local (dự phòng)";
+  $("modal-generic-body").innerHTML = `
+    <form id="admin-create-user-form" class="field">
+      <label class="field">Email <input type="email" id="cu-email" class="fib-input" required /></label>
+      <label class="field">Tên hiển thị <input type="text" id="cu-name" class="fib-input" required /></label>
+      <label class="field">Mật khẩu (tối thiểu 6 ký tự) <input type="password" id="cu-pw" class="fib-input" required minlength="6" /></label>
+      <label class="field">Role
+        <select id="cu-role" class="select-compact">
+          <option value="user">user</option>
+          <option value="vip">vip</option>
+        </select>
+      </label>
+      <div class="modal-actions"><button type="submit" class="btn btn-primary">Tạo tài khoản</button></div>
+    </form>`;
+  $("modal-generic").classList.remove("hidden");
+  $("admin-create-user-form").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    try {
+      await api("/api/admin/users", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          email: $("cu-email").value.trim(),
+          display_name: $("cu-name").value.trim(),
+          password: $("cu-pw").value,
+          role: $("cu-role").value,
+        }),
+      });
+      $("modal-generic").classList.add("hidden");
+      toast("Đã tạo tài khoản User Local!");
+      await loadUsers();
+    } catch (err) {
+      toast(err.message);
+    }
+  });
+});
+
 $("btn-save-options").addEventListener("click", async () => {
   const updated = {
     ...state.options,
@@ -330,6 +463,8 @@ $("btn-save-options").addEventListener("click", async () => {
     use_admin_password: $("opt-use-pw").checked,
     require_password_start_exam: $("opt-pw-start").checked,
     require_password_view_history: $("opt-pw-hist").checked,
+    require_user_login: $("opt-req-user-login").checked,
+    allow_local_user_login: $("opt-allow-local-user").checked,
   };
   try {
     state.options = await api("/api/settings", {
