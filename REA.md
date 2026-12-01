@@ -40,14 +40,14 @@
 | `src/authz.rs` | Centralized authorization policy (`authorize_exam_access`) — single place for future course/enrollment RBAC |
 | `src/routes.rs` | Axum router, Google OAuth2 + local auth + admin user/access endpoints, `STATIC_DIR` disk-first asset serving with `rust-embed` fallback & `Cache-Control: no-store, must-revalidate` |
 | `static/index.html` + `app.js` | Candidate portal (`/`) — User login modal (Google + Local + Admin Local fallback), exam list, Start modal, 9-type exam runner, VCE-style Show Answer + Training Mode keyword highlight, Score Report, user-scoped History/Sessions |
-| `static/admin.html` + `admin.js` | Admin portal (`/admexam`) — Argon2id login, upload/rescan/enable-disable/`access_mode`/per-exam password/rename/delete, User management (`role`, `is_active`, local user creation), Options, History/Sessions |
+| `static/admin.html` + `admin.js` | Admin portal (`/admexam`) — Google OAuth (for `role="admin"` / `ADMIN_GOOGLE_EMAILS`) + Argon2id local fallback, upload/rescan/enable-disable/`access_mode`/per-exam password/rename/delete, User management (`role`: `user`/`vip`/`admin`, `is_active`, local user creation), Options, History/Sessions |
 | `static/styles.css` | Shared themes (`classic`, `light`, `dark`, `high-contrast`), modern card/button/modal styles, `.ans-correct` / `.ans-wrong` / `.vce-answer`, `.kw-q` / `.kw-a` |
 
 ---
 
 ## 3. Database Schema & Key Invariants
 
-- **`users`**: `id`, `email` (UNIQUE), `display_name`, `avatar_url`, `password_hash` (`#[serde(skip_serializing)]`), `google_sub` (UNIQUE), `auth_provider` (`google`/`local`/`both`), `role` (`user`/`vip`), `is_active`, `created_at`, `last_login_at`.
+- **`users`**: `id`, `email` (UNIQUE), `display_name`, `avatar_url`, `password_hash` (`#[serde(skip_serializing)]`), `google_sub` (UNIQUE), `auth_provider` (`google`/`local`/`both`), `role` (`user`/`vip`/`admin`), `is_active`, `created_at`, `last_login_at`.
 - **`user_sessions`**: `token_hash` (SHA-256 PK), `user_id`, `expires_at`, `created_at`.
 - **`exams`**: `id`, `title`, `exam_number`, `file_path` (UNIQUE), `exam_hash`, `exam_type`, `passing_score`, `time_limit_minutes`, `sections_count`, `questions_count`, `loaded_by_scan`, `enabled` (`INTEGER DEFAULT 1`), `access_mode` (`TEXT DEFAULT 'login_required'`: `public` | `login_required` | `restricted`), `exam_password_hash` (`TEXT NULL`), `created_at`.
   - **API serialization**: `ExamRecord` NEVER exposes `exam_password_hash`; it serializes `has_password: bool` via `serialize_is_some`. `GET /api/exams` returns `ExamListItem` (`record` flattened + `can_access`, `access_reason`).
@@ -60,8 +60,8 @@
 1. **Argon2 argument order**: `auth::verify_password(password, hash)` — plaintext password FIRST, PHC hash SECOND.
 2. **Route ordering in `routes.rs`**: `/admexam` and `/admexam/` MUST be registered BEFORE the `/{*path}` wildcard fallback.
 3. **Auth & OAuth resilience**:
-   - `is_admin_token_valid()` strictly checks `X-Admin-Token` / `Bearer` token (always required for admin mutations AND acts as Admin Local bypass on `/` if Google OAuth fails or isn't configured).
-   - Google OAuth2 uses Authorization Code + PKCE (`PUBLIC_BASE_URL` = `https://training.tpa-space.site`), gracefully redirecting to `/?auth_error=...` on any failure so users can fall back to Local Login or Admin Local.
+   - `is_admin_token_valid()` accepts valid `X-Admin-Token` / `Bearer` token (Admin Local fallback if Google OAuth fails) OR an active `vce_user_session` cookie whose user has `role == "admin"` or email in `ADMIN_GOOGLE_EMAILS`.
+   - Google OAuth2 uses Authorization Code + PKCE (`PUBLIC_BASE_URL` = `https://training.tpa-space.site`), supports `?next=/admexam` or `/`, auto-promotes `ADMIN_GOOGLE_EMAILS` emails to `role="admin"`, and gracefully redirects to `<next>?auth_error=...` on any failure so users/admins can fall back to Local Login or Admin Local.
 4. **Centralized Authorization (`authz::authorize_exam_access`)**:
    - Admin token → always allowed. Disabled exam or suspended user → denied. `public` → allowed. `restricted` → requires `vip`/`admin` role (future hook for `enrollments` / purchased courses). `login_required` → allowed when `!opts.require_user_login || user.is_some()`.
 5. **Data isolation**:

@@ -1,6 +1,7 @@
 /target/
 /data/
 .env
+client_secret*.json
 *.db
 *.db-shm
 *.db-wal

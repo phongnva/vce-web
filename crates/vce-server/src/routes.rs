@@ -39,6 +39,7 @@ pub struct GoogleOAuthConfig {
     pub client_secret: String,
     pub public_base_url: String,
     pub session_ttl_days: i64,
+    pub admin_emails: HashSet<String>,
 }
 
 impl GoogleOAuthConfig {
@@ -61,12 +62,23 @@ impl GoogleOAuthConfig {
             .and_then(|v| v.parse::<i64>().ok())
             .filter(|&d| d > 0)
             .unwrap_or(7);
+        let admin_emails = std::env::var("ADMIN_GOOGLE_EMAILS")
+            .unwrap_or_default()
+            .split(',')
+            .map(|s| s.trim().to_lowercase())
+            .filter(|s| !s.is_empty())
+            .collect();
         Self {
             client_id,
             client_secret,
             public_base_url,
             session_ttl_days,
+            admin_emails,
         }
+    }
+
+    pub fn is_admin_email(&self, email: &str) -> bool {
+        self.admin_emails.contains(&email.trim().to_lowercase())
     }
 
     pub fn is_enabled(&self) -> bool {
@@ -105,7 +117,15 @@ fn err_resp(status: StatusCode, msg: impl Into<String>) -> (StatusCode, Json<Api
 
 async fn is_admin_token_valid(state: &AppState, headers: &HeaderMap) -> bool {
     let token = extract_admin_token(headers);
-    state.admin_tokens.is_valid(token.as_deref()).await
+    if state.admin_tokens.is_valid(token.as_deref()).await {
+        return true;
+    }
+    if let Some(user) = current_user(state, headers).await {
+        if user.is_active && (user.role == "admin" || state.oauth_config.is_admin_email(&user.email)) {
+            return true;
+        }
+    }
+    false
 }
 
 async fn is_admin_authorized(state: &AppState, headers: &HeaderMap, opts: &AppOptions) -> bool {
@@ -1224,10 +1244,14 @@ async fn admin_status(
     let (opts, _) = db::get_settings(&state.pool)
         .await
         .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let user = current_user(&state, &headers).await;
     let authorized = is_admin_token_valid(&state, &headers).await;
     Ok(Json(serde_json::json!({
         "protected": opts.use_admin_password,
-        "authorized": authorized
+        "authorized": authorized,
+        "google_enabled": state.oauth_config.is_enabled(),
+        "user": user,
+        "oauth_denied": !authorized && user.is_some(),
     })))
 }
 
@@ -1263,12 +1287,28 @@ async fn auth_me(
     })))
 }
 
-async fn google_login(State(state): State<Arc<AppState>>) -> Response {
+#[derive(Deserialize)]
+struct GoogleLoginQuery {
+    next: Option<String>,
+}
+
+fn sanitize_next_path(next: Option<&str>) -> String {
+    match next.map(str::trim) {
+        Some("/admexam") | Some("/admexam/") => "/admexam".into(),
+        _ => "/".into(),
+    }
+}
+
+async fn google_login(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<GoogleLoginQuery>,
+) -> Response {
+    let redirect_to = sanitize_next_path(q.next.as_deref());
     if !state.oauth_config.is_enabled() {
-        return Redirect::to("/?auth_error=google_not_configured").into_response();
+        return Redirect::to(&format!("{redirect_to}?auth_error=google_not_configured")).into_response();
     }
     let (verifier, challenge) = generate_pkce_pair();
-    let oauth_state = state.oauth_states.create(verifier).await;
+    let oauth_state = state.oauth_states.create(verifier, redirect_to.clone()).await;
     let redirect_uri = state.oauth_config.redirect_uri();
 
     let url = reqwest::Url::parse_with_params(
@@ -1287,7 +1327,7 @@ async fn google_login(State(state): State<Arc<AppState>>) -> Response {
 
     match url {
         Ok(u) => Redirect::to(u.as_str()).into_response(),
-        Err(_) => Redirect::to("/?auth_error=oauth_url_error").into_response(),
+        Err(_) => Redirect::to(&format!("{redirect_to}?auth_error=oauth_url_error")).into_response(),
     }
 }
 
@@ -1328,6 +1368,7 @@ async fn google_callback(
     let Some(pending) = state.oauth_states.take(&state_tok).await else {
         return Redirect::to("/?auth_error=oauth_invalid_state").into_response();
     };
+    let next_path = pending.redirect_to.as_str();
 
     let redirect_uri = state.oauth_config.redirect_uri();
     let token_res = state
@@ -1349,16 +1390,16 @@ async fn google_callback(
             Ok(v) => v,
             Err(e) => {
                 tracing::warn!("Google token JSON parse failed: {e}");
-                return Redirect::to("/?auth_error=oauth_token_failed").into_response();
+                return Redirect::to(&format!("{next_path}?auth_error=oauth_token_failed")).into_response();
             }
         },
         Ok(resp) => {
             tracing::warn!("Google token exchange failed with status {}", resp.status());
-            return Redirect::to("/?auth_error=oauth_token_failed").into_response();
+            return Redirect::to(&format!("{next_path}?auth_error=oauth_token_failed")).into_response();
         }
         Err(e) => {
             tracing::warn!("Google token request error: {e}");
-            return Redirect::to("/?auth_error=oauth_unreachable").into_response();
+            return Redirect::to(&format!("{next_path}?auth_error=oauth_unreachable")).into_response();
         }
     };
 
@@ -1374,27 +1415,27 @@ async fn google_callback(
             Ok(v) => v,
             Err(e) => {
                 tracing::warn!("Google userinfo parse failed: {e}");
-                return Redirect::to("/?auth_error=oauth_userinfo_failed").into_response();
+                return Redirect::to(&format!("{next_path}?auth_error=oauth_userinfo_failed")).into_response();
             }
         },
         Ok(resp) => {
             tracing::warn!("Google userinfo status {}", resp.status());
-            return Redirect::to("/?auth_error=oauth_userinfo_failed").into_response();
+            return Redirect::to(&format!("{next_path}?auth_error=oauth_userinfo_failed")).into_response();
         }
         Err(e) => {
             tracing::warn!("Google userinfo network error: {e}");
-            return Redirect::to("/?auth_error=oauth_unreachable").into_response();
+            return Redirect::to(&format!("{next_path}?auth_error=oauth_unreachable")).into_response();
         }
     };
 
     let Some(email) = userinfo.email.filter(|e| !e.trim().is_empty()) else {
-        return Redirect::to("/?auth_error=email_missing").into_response();
+        return Redirect::to(&format!("{next_path}?auth_error=email_missing")).into_response();
     };
     if !userinfo.email_verified.unwrap_or(false) {
-        return Redirect::to("/?auth_error=email_not_verified").into_response();
+        return Redirect::to(&format!("{next_path}?auth_error=email_not_verified")).into_response();
     }
 
-    let user = match db::upsert_google_user(
+    let mut user = match db::upsert_google_user(
         &state.pool,
         &userinfo.sub,
         &email,
@@ -1406,28 +1447,34 @@ async fn google_callback(
         Ok(u) => u,
         Err(e) => {
             tracing::error!("Failed to upsert Google user: {e}");
-            return Redirect::to("/?auth_error=db_error").into_response();
+            return Redirect::to(&format!("{next_path}?auth_error=db_error")).into_response();
         }
     };
 
+    if state.oauth_config.is_admin_email(&user.email) && user.role != "admin" {
+        if let Ok(Some(updated)) = db::update_user_admin(&state.pool, user.id, Some("admin"), None, None).await {
+            user = updated;
+        }
+    }
+
     if !user.is_active {
-        return Redirect::to("/?auth_error=account_suspended").into_response();
+        return Redirect::to(&format!("{next_path}?auth_error=account_suspended")).into_response();
     }
 
     let cookie = match issue_user_session_cookie(&state, user.id).await {
         Ok(c) => c,
         Err(e) => {
             tracing::error!("Failed to create user session: {e}");
-            return Redirect::to("/?auth_error=session_error").into_response();
+            return Redirect::to(&format!("{next_path}?auth_error=session_error")).into_response();
         }
     };
 
     Response::builder()
         .status(StatusCode::FOUND)
-        .header(header::LOCATION, "/")
+        .header(header::LOCATION, next_path)
         .header(header::SET_COOKIE, cookie)
         .body(Body::empty())
-        .unwrap_or_else(|_| Redirect::to("/").into_response())
+        .unwrap_or_else(|_| Redirect::to(next_path).into_response())
 }
 
 #[derive(Deserialize)]
@@ -1582,6 +1629,7 @@ async fn admin_create_user(
     }
     let role = match body.role.as_deref().unwrap_or("user") {
         "vip" => "vip",
+        "admin" => "admin",
         _ => "user",
     };
     let pw_hash = hash_password(&body.password)
@@ -1611,6 +1659,7 @@ async fn admin_update_user(
     let role_opt = match body.role.as_deref() {
         Some("user") => Some("user"),
         Some("vip") => Some("vip"),
+        Some("admin") => Some("admin"),
         Some(_) => return Err(err_resp(StatusCode::BAD_REQUEST, "Invalid role")),
         None => None,
     };

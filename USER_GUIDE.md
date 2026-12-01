@@ -100,7 +100,7 @@ Nhấn **`Begin Exam`** để vào phòng thi.
 
 ## 6. Cổng Quản Trị (`/admexam`)
 
-Truy cập **`/admexam`** và đăng nhập bằng mật khẩu quản trị (`ADMIN_PASSWORD` trong `.env` hoặc mật khẩu đã đổi trong phần Cài đặt). Giao diện gồm 3 tab:
+Truy cập **`/admexam`** và đăng nhập bằng **tài khoản Google được cấp quyền Admin** (`ADMIN_GOOGLE_EMAILS` trong `.env` hoặc tài khoản có role `admin`) hoặc **mật khẩu quản trị Local** (`ADMIN_PASSWORD` trong `.env` hoặc mật khẩu đã đổi trong phần Cài đặt — dùng dự phòng khi OAuth gặp lỗi). Giao diện gồm 4 tab:
 
 ### 6.1. Tab Quản lý Đề thi
 - **Thêm đề thi (`.vcex` / `.json`)**: Tải lên gói đề mới từ máy tính.
@@ -114,7 +114,7 @@ Truy cập **`/admexam`** và đăng nhập bằng mật khẩu quản trị (`A
 
 ### 6.2. Tab Quản lý User
 - Xem danh sách người dùng đã đăng nhập bằng **Google** hoặc **Email/Mật khẩu Local**.
-- Nâng/hạ `Role` (`user` ↔ `vip`), **Khóa / Mở khóa** tài khoản, hoặc tạo nhanh tài khoản User Local dự phòng.
+- Nâng/hạ `Role` (`user` ↔ `vip` ↔ `admin`), **Khóa / Mở khóa** tài khoản, hoặc tạo nhanh tài khoản User Local dự phòng. (Chỉ user `admin` hoặc email trong `ADMIN_GOOGLE_EMAILS` mới vào được `/admexam` qua OAuth.)
 
 ### 6.3. Tab Cài đặt & Phân quyền (`Options & Classroom Administration`)
 - **General & Exam Behavior**: Cấu hình xáo trộn mặc định cho Training Mode, bật/tắt `Previous & Review`, `Show Answer`, `Pause`, `View Answers`, `Calculator`, giao diện màu, cỡ chữ, và Export/Import Language JSON.
@@ -126,7 +126,7 @@ Truy cập **`/admexam`** và đăng nhập bằng mật khẩu quản trị (`A
 ### 6.4. Tab Lịch sử & Phiên thi
 - Xem toàn bộ lịch sử thi của mọi học viên, tải RTF, xóa lịch sử hoặc xóa các phiên đang lưu.
 
-> **Cấu hình Đăng nhập Google:** Trên Google Cloud Console tạo OAuth 2.0 Client ID (Web application) với Redirect URI `https://training.tpa-space.site/api/auth/google/callback`, sau đó điền `GOOGLE_CLIENT_ID` và `GOOGLE_CLIENT_SECRET` vào `~/vce-web/.env` rồi chạy `sudo docker compose up -d vce-web`. Nếu Google OAuth gặp lỗi, luôn có thể đăng nhập bằng **tài khoản Admin Local** ngay trong modal Đăng nhập hoặc tại `/admexam`.
+> **Cấu hình Đăng nhập Google:** Trên Google Cloud Console tạo OAuth 2.0 Client ID (Web application) với Redirect URI `https://training.tpa-space.site/api/auth/google/callback`, sau đó điền `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` và `ADMIN_GOOGLE_EMAILS` (danh sách email Google có quyền vào `/admexam`, cách nhau bởi dấu phẩy) vào `~/vce-web/.env` rồi chạy `sudo docker compose up -d vce-web`. Nếu Google OAuth gặp lỗi, luôn có thể đăng nhập bằng **tài khoản Admin Local** ngay trong modal Đăng nhập hoặc tại `/admexam`.
 
 ---
 

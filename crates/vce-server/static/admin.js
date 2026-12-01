@@ -51,13 +51,56 @@ function setAdminTab(tab) {
   if (tab === "history") loadHistoryAndSessions();
 }
 
+const AUTH_ERR_MSGS = {
+  google_not_configured: "Google OAuth chưa được cấu hình trên server.",
+  invalid_state: "Phiên đăng nhập Google đã hết hạn hoặc không hợp lệ. Vui lòng thử lại.",
+  oauth_denied: "Đăng nhập Google đã bị hủy.",
+  oauth_exchange_failed: "Không thể kết nối Google lúc này. Bạn vẫn có thể dùng Mật khẩu Admin Local bên dưới.",
+  oauth_userinfo_failed: "Không lấy được thông tin tài khoản Google. Bạn vẫn có thể dùng Mật khẩu Admin Local bên dưới.",
+  account_disabled: "Tài khoản này đang bị khóa bởi quản trị viên.",
+};
+
 async function checkAuthAndInit() {
   try {
+    const params = new URLSearchParams(window.location.search);
+    const urlAuthErr = params.get("auth_error");
+    if (urlAuthErr) {
+      params.delete("auth_error");
+      const clean = params.toString();
+      history.replaceState({}, "", window.location.pathname + (clean ? `?${clean}` : ""));
+    }
+
     const st = await api("/api/admin/status");
     const ok = Boolean(st.authorized);
     $("admin-login-card").classList.toggle("hidden", ok);
     $("admin-console").classList.toggle("hidden", !ok);
     $("btn-admin-logout").classList.toggle("hidden", !ok);
+    $("admin-google-wrap")?.classList.toggle("hidden", !st.google_enabled);
+
+    const pill = $("admin-user-pill");
+    if (pill) {
+      if (ok && st.user) {
+        pill.textContent = `👤 ${st.user.display_name || st.user.email} (admin)`;
+        pill.classList.remove("hidden");
+      } else {
+        pill.classList.add("hidden");
+      }
+    }
+
+    const errBox = $("admin-auth-error");
+    const switchBtn = $("btn-admin-switch-user");
+    let errText = urlAuthErr ? (AUTH_ERR_MSGS[urlAuthErr] || `Lỗi đăng nhập: ${urlAuthErr}`) : "";
+    if (!errText && st.oauth_denied && st.user) {
+      errText = `Tài khoản Google ${st.user.email} chưa có quyền Admin (/admexam). Vui lòng đổi tài khoản Google Admin hoặc dùng mật khẩu Admin Local bên dưới.`;
+    }
+    if (errBox) {
+      errBox.textContent = errText;
+      errBox.classList.toggle("hidden", !errText);
+    }
+    if (switchBtn) {
+      switchBtn.classList.toggle("hidden", !(st.oauth_denied && st.user));
+    }
+
     if (ok) {
       await loadOptions();
       await loadExams();
@@ -150,6 +193,7 @@ async function loadUsers() {
           <select class="select-compact" data-uact="role" data-uid="${u.id}" style="padding:4px 6px;font-size:0.82rem">
             <option value="user" ${u.role === "user" ? "selected" : ""}>user</option>
             <option value="vip" ${u.role === "vip" ? "selected" : ""}>vip</option>
+            <option value="admin" ${u.role === "admin" ? "selected" : ""}>admin</option>
           </select>
         </td>
         <td><strong class="${u.is_active ? "badge-pass" : "badge-fail"}">${u.is_active ? "● Hoạt động" : "○ Đã khóa"}</strong></td>
@@ -222,8 +266,20 @@ $("admin-login-form").addEventListener("submit", async (e) => {
   }
 });
 
+$("btn-admin-google-login")?.addEventListener("click", () => {
+  window.location.href = "/api/auth/google/login?next=/admexam";
+});
+
+$("btn-admin-switch-user")?.addEventListener("click", async () => {
+  try { await api("/api/auth/logout", { method: "POST" }); } catch {}
+  await checkAuthAndInit();
+});
+
 $("btn-admin-logout").addEventListener("click", async () => {
-  try { await api("/api/admin/lock", { method: "POST" }); } catch {}
+  if (state.token) {
+    try { await api("/api/admin/lock", { method: "POST" }); } catch {}
+  }
+  try { await api("/api/auth/logout", { method: "POST" }); } catch {}
   state.token = "";
   sessionStorage.removeItem("vce_admin_token");
   toast("Đã đăng xuất Admin.");
@@ -410,6 +466,7 @@ $("btn-admin-create-user").addEventListener("click", () => {
         <select id="cu-role" class="select-compact">
           <option value="user">user</option>
           <option value="vip">vip</option>
+          <option value="admin">admin</option>
         </select>
       </label>
       <div class="modal-actions"><button type="submit" class="btn btn-primary">Tạo tài khoản</button></div>

@@ -41,6 +41,7 @@ impl AdminTokenStore {
 #[derive(Clone)]
 pub struct PendingOAuthState {
     pub pkce_verifier: String,
+    pub redirect_to: String,
     pub created_at: Instant,
 }
 
@@ -51,7 +52,7 @@ pub struct OAuthStateStore {
 }
 
 impl OAuthStateStore {
-    pub async fn create(&self, pkce_verifier: String) -> String {
+    pub async fn create(&self, pkce_verifier: String, redirect_to: String) -> String {
         let state = generate_random_token(24);
         let mut map = self.entries.write().await;
         let now = Instant::now();
@@ -60,6 +61,7 @@ impl OAuthStateStore {
             state.clone(),
             PendingOAuthState {
                 pkce_verifier,
+                redirect_to,
                 created_at: now,
             },
         );

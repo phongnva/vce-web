@@ -441,7 +441,7 @@ mod tests {
             .unwrap();
         assert_eq!(vip_allowed.status(), StatusCode::OK);
 
-        // Google OAuth fallback redirect when unconfigured
+        // Google OAuth fallback redirect when unconfigured (both / and /admexam)
         let google_unconf = app
             .clone()
             .oneshot(Request::get("/api/auth/google/login").body(Body::empty()).unwrap())
@@ -452,6 +452,106 @@ mod tests {
             google_unconf.headers().get("location").unwrap().to_str().unwrap(),
             "/?auth_error=google_not_configured"
         );
+
+        let google_admin_unconf = app
+            .clone()
+            .oneshot(
+                Request::get("/api/auth/google/login?next=/admexam")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert!(google_admin_unconf.status().is_redirection());
+        assert_eq!(
+            google_admin_unconf.headers().get("location").unwrap().to_str().unwrap(),
+            "/admexam?auth_error=google_not_configured"
+        );
+
+        // 4e. Admin OAuth RBAC: role="user" -> denied (oauth_denied=true), role="admin" -> allowed on /admexam
+        let _ = app
+            .clone()
+            .oneshot(
+                Request::patch("/api/admin/users/1")
+                    .header("x-admin-token", &token)
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"role":"user"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        let non_admin_st = app
+            .clone()
+            .oneshot(
+                Request::get("/api/admin/status")
+                    .header("cookie", &set_cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(non_admin_st.status(), StatusCode::OK);
+        let non_admin_json: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(non_admin_st.into_body(), 1024 * 16).await.unwrap(),
+        )
+        .unwrap();
+        assert_eq!(non_admin_json["authorized"], false);
+        assert_eq!(non_admin_json["oauth_denied"], true);
+
+        let non_admin_users = app
+            .clone()
+            .oneshot(
+                Request::get("/api/admin/users")
+                    .header("cookie", &set_cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(non_admin_users.status(), StatusCode::FORBIDDEN);
+
+        let promote_admin_res = app
+            .clone()
+            .oneshot(
+                Request::patch("/api/admin/users/1")
+                    .header("x-admin-token", &token)
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"role":"admin"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(promote_admin_res.status(), StatusCode::OK);
+
+        let admin_st_ok = app
+            .clone()
+            .oneshot(
+                Request::get("/api/admin/status")
+                    .header("cookie", &set_cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let admin_ok_json: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(admin_st_ok.into_body(), 1024 * 16).await.unwrap(),
+        )
+        .unwrap();
+        assert_eq!(admin_ok_json["authorized"], true);
+        assert_eq!(admin_ok_json["oauth_denied"], false);
+
+        let admin_users_ok = app
+            .clone()
+            .oneshot(
+                Request::get("/api/admin/users")
+                    .header("cookie", &set_cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(admin_users_ok.status(), StatusCode::OK);
 
         // 5. Root HTML & /admexcam served via rust-embed
         let res = app
